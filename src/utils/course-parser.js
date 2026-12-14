@@ -1,3 +1,5 @@
+import { classifyExamSection } from './exam-parser.js';
+
 const MATERIAL_TYPE_LABELS = {
   POWER_POINT: 'Power Point',
   BUKU_ISBN: 'Buku ISBN',
@@ -103,13 +105,17 @@ export function extractCourseDetail(course, cData) {
   const sections = rawSections.map((section, idx) => {
     const rawSectionName = String(section?.nama_section || '').trim();
     const match = rawSectionName.match(/(?:Pertemuan|Meeting)\s*(\d+)/i);
+    const examType = classifyExamSection(section);
+    const isExamSection = Boolean(examType);
     let meetingNum = null;
-    if (match) {
-      meetingNum = parseInt(match[1], 10);
-    } else if (typeof section?.sort === 'number' && section.sort > 0) {
-      meetingNum = section.sort;
-    } else if (typeof section?.urutan === 'number' && section.urutan > 0) {
-      meetingNum = section.urutan;
+    if (!isExamSection) {
+      if (match) {
+        meetingNum = parseInt(match[1], 10);
+      } else if (typeof section?.sort === 'number' && section.sort > 0) {
+        meetingNum = section.sort;
+      } else if (typeof section?.urutan === 'number' && section.urutan > 0) {
+        meetingNum = section.urutan;
+      }
     }
 
     const sectionCode = String(section?.kode_section || `sec-${idx + 1}`);
@@ -146,6 +152,8 @@ export function extractCourseDetail(course, cData) {
       sectionCode,
       sectionName,
       meetingNum,
+      examType,
+      isExamSection,
       materials,
       hasMaterials: materials.length > 0,
       hasAnySubSection: subSections.length > 0,
@@ -153,9 +161,10 @@ export function extractCourseDetail(course, cData) {
     };
   });
 
-  const numberedSections = sections.filter(s => typeof s.meetingNum === 'number' && s.meetingNum > 0);
-  const totalMeetings = numberedSections.length > 0 ? numberedSections.length : sections.length;
-  const completedPool = numberedSections.length > 0 ? numberedSections : sections;
+  const regularSections = sections.filter(s => !s.isExamSection);
+  const numberedSections = regularSections.filter(s => typeof s.meetingNum === 'number' && s.meetingNum > 0);
+  const totalMeetings = numberedSections.length > 0 ? numberedSections.length : regularSections.length;
+  const completedPool = numberedSections.length > 0 ? numberedSections : regularSections;
   const completedMeetings = Math.min(totalMeetings, completedPool.filter(s => s.completed).length);
   const percent = totalMeetings > 0 ? Math.round((completedMeetings / totalMeetings) * 100) : 0;
 

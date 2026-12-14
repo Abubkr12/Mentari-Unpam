@@ -1,9 +1,13 @@
 # Task List: Investigasi & Audit Ekstensi Mentari Unpam v2.0
 
 ## Aktif / Rencana Mendatang
-- Tidak ada task aktif saat ini. Hotfix `v2.1.5` (`apiKeyManager.js` scroll & pinned footer modal setup) telah dibangun, diverifikasi isi `.zip`-nya, dan dirilis ke GitHub serta GitLab.
+- [ ] Uji coba lokal paket `v2.2.0` (`dist/` & `release/Mentari-Unpam-v2.2.0-extension.zip`) di Chrome pada portal Mentari sebelum publish GitHub/GitLab release.
 
 ## Arsip
+- [x] Implementasi Fitur `v2.2.0` (Deteksi Ujian UTS/UAS + Cetak Kop Lembar Jawaban UNPAM + Smart Update Checker):
+  1. **Deteksi Ujian & Status Assignment (`src/utils/exam-parser.js`, `course-parser.js`, `token.js`)**: Ekstraksi section `UTS`/`UAS` terpisah dari progres pertemuan reguler, lazy sync `GET /api/assignment/{id}`, deteksi periode aktif bebas false-positive arsip UTS lama, Top Banner, dan Tab dinamis `Ujian` (termasuk `Unduh Soal`, `Buka Assignment`, preview instruksi, dan dukungan tema Terang/Gelap).
+  2. **Generator Kop Lembar Jawaban UNPAM (`src/assets/unpam-logo.png`, `src/utils/unpam-logo-data.js`, `src/utils/answer-sheet-generator.js`)**: Ekstraksi logo resmi UNPAM dari PDF template serta generator cetak A4 (`Kop Bergaris` & `Kop Polos`) dengan kop identitas terisi otomatis, ruang jawab kosong untuk tulis tangan, dan fallback binding tahan CSP.
+  3. **Smart Update Checker (`src/utils/semver.js`, `src/background/service-worker.js`, `token.js`)**: Pembanding versi semver, cache GitHub Release TTL 6 jam, toggle `Cek Pembaruan Otomatis`, tombol manual `Periksa Pembaruan`, banner update dengan tombol langsung unduh `.zip`, dan pembuka `chrome://extensions/`.
 - [x] Hotfix Modal Setup API Key (`v2.1.5` di `src/content/apiKeyManager.js`, `package.json`, `README.md`, `Task.md`):
   - Memperbaiki flexbox constraint pada `.view-section` (`flex: 1 1 auto; min-height: 0; overflow: hidden`), `.content` / `.welcome-body` (`flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain`), dan `.header` / `.footer` (`flex-shrink: 0`) agar isi modal dapat di-scroll dan tombol footer (`Tutup`, `Tambah & Uji Key`, `Simpan & Selesai`) selalu terlihat di semua ukuran layar.
 - [x] Pengetesan lokal `v2.1.4` di Chrome oleh user & rilis paket `.zip` ke GitHub + GitLab.

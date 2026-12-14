@@ -46,3 +46,8 @@ Mentari Mod Modern Edition adalah browser extension berbasis Manifest V3 yang di
 2. **Kelengkapan Antrean Auto-Pilot**: 100% kuis dan kuesioner yang memenuhi syarat terproses secara lengkap tanpa ada item yang tertinggal atau salah terdeteksi selesai.
 3. **Efisiensi Waktu**: Pemangkasan waktu penelusuran forum dan evaluasi dari 15–20 menit manual menjadi hitungan detik di dasbor terpadu.
 4. **Stabilitas Ekstensi**: Nol uncaught reference error dan nol request leak di konsol ekstensi.
+
+### 4.2. Pembaruan v2.2.0 (Ujian UTS/UAS & Smart Update Checker)
+- **Tab Dinamis `Ujian` & Banner Periode Aktif**: Otomatis mendeteksi section `UTS`/`UAS` aktif dari Mentari (memilah arsip ujian lama agar tidak memicu false positive), menarik status/nilai `GET /api/assignment/{id}`, menyediakan tautan 1-klik `Unduh Soal` dan `Buka Assignment`, serta memisahkan section ujian dari perhitungan progres pertemuan reguler.
+- **Generator Kop Lembar Jawaban Kosong UNPAM**: Menghasilkan dokumen A4 siap cetak berlogo resmi UNPAM (format Bergaris & Polos) dengan kop identitas mahasiswa/matkul terisi otomatis sementara ruang jawab tetap kosong untuk tulis tangan (tidak mendukung generator tulisan tangan palsu maupun auto-solver UTS/UAS).
+- **Smart Update Checker (Pengaturan)**: Pemeriksaan rilis GitHub otomatis (cache 6 jam + toggle ON/OFF) dan manual, lengkap dengan tautan unduh `.zip` rilis terbaru serta pembuka `chrome://extensions/`.

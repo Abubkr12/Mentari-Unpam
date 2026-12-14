@@ -25,7 +25,9 @@ Menjadikan Mentari Mod Modern Edition sebagai asisten belajar daring terlengkap,
 - [x] Tema adaptif otomatis OS/browser (`prefers-color-scheme`) di seluruh modul serta layar sambutan pemasangan awal (`once-only`).
 - [x] Pengemasan build `.zip` otomatis (`dist/`) dan penerbitan GitHub Release resmi `v2.1.1` (Source Code + Extension `.zip`).
 
-### Milestone 3: Fitur Lanjutan (v2.2 & Roadmap) — RENCANA
-- [ ] Deteksi cerdas batas waktu pengumpulan tugas kuliah mandiri (Assignment Deadline Reminder).
+### Milestone 3: Fitur Ujian & Smart Update Checker (v2.2.0) — TERCAPAI (MENUNGGU UJI LOKAL)
+- [x] Deteksi cerdas periode aktif UTS/UAS, sinkronisasi status/nilai Assignment, serta pemisahan section ujian dari progres pertemuan reguler.
+- [x] Generator cetak Kop Lembar Jawaban kosong UNPAM (Bergaris & Polos) berlogo resmi.
+- [x] Smart Update Checker rilis GitHub di Pengaturan + unduh cepat paket `.zip`.
 - [ ] Fitur preview dokumen materi kuliah (PDF/PPT) langsung di dalam modal tanpa download berulang.
 - [ ] Peningkatan personalisasi gaya bahasa mahasiswa pada generator draf forum diskusi.

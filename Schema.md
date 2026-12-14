@@ -125,4 +125,31 @@ interface UniqueStudent {
     courseTitle: string;
   }>;
 }
+
+interface ExamItem {
+  id: string;
+  examType: 'UTS' | 'UAS';
+  courseCode: string;
+  courseTitle: string;
+  kelas: string;
+  semesterLabel: string;
+  lecturer: string;
+  subSectionId: string;
+  tipe: 'ASSIGNMENT' | 'QUIZ' | string;
+  instructionsText: string;
+  hints: string[];
+  deadline: { timestamp: number; label: string; source: 'availability' | 'content' } | null;
+  questionFileUrl: string;
+  actionUrl: string;
+  status: 'PENDING' | 'SUBMITTED' | 'GRADED';
+  grade: string | null;
+  gradeComment: string | null;
+  submittedAt: string | null;
+  submittedFileUrl: string;
+}
 ```
+
+Storage keys tambahan `v2.2.0` (`chrome.storage.local`):
+- `mentari_student_prodi` (`string`): Program Studi untuk kop cetak Lembar Jawaban UNPAM.
+- `mentari_auto_check_update` (`boolean`, default `true`): Pengatur cek pembaruan GitHub otomatis.
+- `mentari_update_check_cache` (`object`): Cache respons rilis terbaru (TTL 6 jam).

@@ -80,3 +80,8 @@ Mentari Mod Modern Edition mengusung gaya antarmuka **Modern Clean SaaS** yang d
   - Wadah bernuansa merah muda halus yang mencantumkan secara transparan daftar post-test yang sengaja dilewati berikut alasannya (misal: forum belum dibuka dosen).
 - **Tombol Eksekusi**:
   - Tombol aksi primer `Mulai Auto-Pilot` dan tombol pembatalan `Batal`.
+
+### 3.5. Top Banners, Tab Dinamis `Ujian`, & Panel Pembaruan (`v2.2.0`)
+- **Top Banners (`#dashboard-banners`)**: Muncul tipis tepat di bawah header modal hanya saat periode `UTS`/`UAS` aktif atau tersedia rilis GitHub baru, mendukung Light & Dark mode WCAG AA.
+- **Tab Dinamis `Ujian` (`#tab-btn-exams`)**: Disembunyikan saat tidak ada section ujian, otomatis tampil dengan badge counter saat minimal 1 section `UTS`/`UAS` terdeteksi. Kartu ujian menampilkan badge status (`Belum Dikumpulkan`, `Sudah Dikumpulkan`, `Dinilai`), estimasi tenggat, tag instruksi (`Tulis Tangan`, `Scan PDF`), tombol `Unduh Soal`, `Buka Assignment`, serta `Kop Bergaris` / `Kop Polos`.
+- **Pengaturan Pembaruan & Prodi (`#tab-settings`)**: Input `Program Studi` untuk kop cetak, toggle `Cek Pembaruan Otomatis (GitHub)`, tombol `Periksa Pembaruan`, serta kartu status rilis dengan tombol unduh `.zip` & `chrome://extensions/`.

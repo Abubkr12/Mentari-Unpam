@@ -76,19 +76,67 @@ function resolveThinkingLevelForModel(modelId, requestedLevel = null) {
   return meta.defaultThinkingLevel || allowed[0];
 }
 
+// src/utils/semver.js
+function normalizeVersion(version) {
+  return String(version || "").trim().replace(/^v/i, "").split("-")[0].trim();
+}
+function compareVersions(a, b) {
+  const pa = normalizeVersion(a).split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = normalizeVersion(b).split(".").map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(3, pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const va = pa[i] || 0;
+    const vb = pb[i] || 0;
+    if (va > vb) return 1;
+    if (va < vb) return -1;
+  }
+  return 0;
+}
+function parseGithubRelease(data, currentVersion) {
+  const current = normalizeVersion(currentVersion || "0.0.0");
+  const latestVersion = normalizeVersion(data?.tag_name || data?.name || "");
+  const cmp = latestVersion ? compareVersions(latestVersion, current) : 0;
+  const assets = Array.isArray(data?.assets) ? data.assets : [];
+  const zipAsset = assets.find((a) => /-extension\.zip$/i.test(String(a?.name || ""))) || assets.find((a) => /\.zip$/i.test(String(a?.name || "")));
+  return {
+    success: Boolean(latestVersion),
+    currentVersion: current,
+    latestVersion,
+    tagName: String(data?.tag_name || latestVersion),
+    hasUpdate: cmp > 0,
+    isAheadOfRemote: cmp < 0,
+    releaseUrl: String(data?.html_url || "https://github.com/Abubkr12/Mentari-Unpam/releases/latest"),
+    zipDownloadUrl: String(zipAsset?.browser_download_url || ""),
+    zipFileName: String(zipAsset?.name || ""),
+    releaseNotes: String(data?.body || "").slice(0, 600),
+    publishedAt: data?.published_at || "",
+    checkedAt: Date.now(),
+    fromCache: false
+  };
+}
+
 // src/background/service-worker.js
 var GEMINI_MODELS_DEFAULT = ACTIVE_FREE_MODELS;
 var ACTIVE_FREE_MODEL_IDS = VALID_FREE_MODEL_IDS;
 chrome.runtime.onInstalled.addListener(async (details) => {
   console.log("[Service Worker] Mentari Mod Modern Edition terpasang:", details.reason);
-  const current = await chrome.storage.local.get(["gemini_model", "gemini_thinking_level", "available_models"]);
+  const current = await chrome.storage.local.get([
+    "gemini_model",
+    "gemini_thinking_level",
+    "available_models",
+    "mentari_auto_check_update"
+  ]);
   const nextModel = ACTIVE_FREE_MODEL_IDS.includes(current.gemini_model) ? current.gemini_model : DEFAULT_FREE_MODEL;
   const nextThinking = resolveThinkingLevelForModel(nextModel, current.gemini_thinking_level);
-  await chrome.storage.local.set({
+  const initPayload = {
     gemini_model: nextModel,
     gemini_thinking_level: nextThinking,
     available_models: GEMINI_MODELS_DEFAULT
-  });
+  };
+  if (current.mentari_auto_check_update === void 0) {
+    initPayload.mentari_auto_check_update = true;
+  }
+  await chrome.storage.local.set(initPayload);
 });
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   const { action } = request;
@@ -130,7 +178,16 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       handleCheckModelsHealth().then(sendResponse);
       return true;
     case "checkExtensionUpdate":
-      handleCheckUpdate().then(sendResponse);
+      handleCheckUpdate(Boolean(request.force)).then(sendResponse);
+      return true;
+    case "openExtensionsPage":
+      chrome.tabs.create({ url: "chrome://extensions/" }, () => {
+        if (chrome.runtime.lastError) {
+          sendResponse({ success: false, error: chrome.runtime.lastError.message });
+        } else {
+          sendResponse({ success: true });
+        }
+      });
       return true;
     default:
       sendResponse({ error: "Unknown action: " + action });
@@ -589,20 +646,43 @@ async function handleGenerateContent({ prompt, systemInstruction = "", model = n
     error: `Semua API Key (${keyPool.length} key) gagal: ${combinedErr}`
   };
 }
-async function handleCheckUpdate() {
+var UPDATE_CHECK_TTL_MS = 6 * 60 * 60 * 1e3;
+var GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/Abubkr12/Mentari-Unpam/releases/latest";
+async function handleCheckUpdate(force = false) {
+  const currentVersion = normalizeVersion(chrome.runtime.getManifest()?.version || "0.0.0");
   try {
-    const res = await fetch("https://api.github.com/repos/Abubkr12/Mentari-Unpam/releases/latest", {
-      headers: { "Accept": "application/vnd.github.v3+json" }
-    });
-    if (res.ok) {
-      const data = await res.json();
-      return {
-        success: true,
-        latestVersion: data.tag_name,
-        releaseUrl: data.html_url
-      };
+    if (!force) {
+      const stored = await chrome.storage.local.get(["mentari_update_check_cache"]);
+      const cached = stored?.mentari_update_check_cache;
+      if (cached && cached.success && cached.currentVersion === currentVersion && typeof cached.checkedAt === "number" && Date.now() - cached.checkedAt < UPDATE_CHECK_TTL_MS) {
+        const cmp = compareVersions(cached.latestVersion, currentVersion);
+        return {
+          ...cached,
+          hasUpdate: cmp > 0,
+          isAheadOfRemote: cmp < 0,
+          fromCache: true
+        };
+      }
     }
+    const res = await fetch(GITHUB_LATEST_RELEASE_URL, {
+      headers: { "Accept": "application/vnd.github.v3+json" },
+      cache: force ? "no-store" : "default"
+    });
+    if (!res.ok) {
+      const rateMsg = res.status === 403 || res.status === 429 ? "Batas akses GitHub API tercapai, coba lagi nanti." : `Gagal cek rilis GitHub (HTTP ${res.status}).`;
+      return { success: false, currentVersion, error: rateMsg };
+    }
+    const data = await res.json();
+    const payload = parseGithubRelease(data, currentVersion);
+    if (payload.success) {
+      await chrome.storage.local.set({ mentari_update_check_cache: payload });
+    }
+    return payload;
   } catch (e) {
+    return {
+      success: false,
+      currentVersion,
+      error: e?.message || "Tidak dapat menghubungi GitHub saat ini."
+    };
   }
-  return { success: false };
 }

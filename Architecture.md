@@ -109,3 +109,12 @@ Mentari-Unpam-v2.0_2/
 - **Decision**: Mempertahankan **Opsi A** (satu hub UI terpadu di Closed Shadow DOM) dengan memperluas Tab `Mata Kuliah` (accordion pertemuan + unduh materi + inline notice kosong), menambah Tab `Mahasiswa` (dedup by NIM + daftar matkul per mahasiswa + filter matkul), menambah lazy fetch skor quiz (`GET /api/quiz/peserta/{id}`), dan memperketat `UnpamAuth` untuk format array `[{role, token}]` + reset cache saat ganti akun.
 - **Alternatives Considered & Rejected**: Dual-mode popover (ditolak agar tidak menggandakan logika UI), gimmick `pet.html`/`pet.js` (ditolak karena loop `requestAnimationFrame` boros CPU dan bug tema malam), serta submit API kuis/forum instan headless (ditolak demi menjaga keaslian alur Auto-Pilot DOM + Humanizer serta fitur Rekap Tugas `.docx`/`.md`).
 - **Consequences**: Seluruh fitur baru bekerja tanpa request jaringan tambahan pada data dasar (memanfaatkan response `/api/user-course/{kode}` yang sudah diambil).
+
+### 3.6. ADR v2.2.0: Deteksi Periode UTS/UAS, Cetak Kop Kosong UNPAM, & Smart Update Checker
+- **Context**: Portal Mentari memunculkan section `UTS`/`UAS` bertipe `ASSIGNMENT` tanpa field `due_date` terstruktur dan membiarkan section UTS lama tetap tersimpan di course. Selain itu, Chrome MV3 memblokir ekstensi `Load unpacked` menulis/menimpa folder lokalnya sendiri untuk self-update.
+- **Decision**:
+  1. Memisahkan `UTS`/`UAS` dari penghitung pertemuan reguler di `course-parser.js` dan menggunakan deteksi waktu/status (`detectActiveExamPeriod`) di `exam-parser.js` agar arsip UTS lama tidak dianggap periode aktif, ditambah lazy fetch `GET /api/assignment/{id}`.
+  2. Menyediakan generator A4 cetak kop kosong berlogo UNPAM (`answer-sheet-generator.js` + `unpam-logo-data.js`) dengan fallback event listener non-inline demi kompatibilitas CSP.
+  3. Mengimplementasikan **Smart Update Checker** di `service-worker.js` + `semver.js` (cache TTL 6 jam, deteksi aset `.zip` rilis GitHub, dan `chrome.tabs.create` ke `chrome://extensions/`).
+- **Alternatives Considered & Rejected**: Auto-solver UTS/UAS dan generator tulisan tangan palsu (ditolak karena risiko sanksi akademik berat); auto-overwrite folder via Native Messaging (ditolak karena melampaui izin ekstensi browser standar).
+- **Consequences**: Mahasiswa mendapat panduan update tercepat tanpa kehilangan API Key, sekaligus deteksi UTS/UAS akurat tanpa merusak progres pertemuan.

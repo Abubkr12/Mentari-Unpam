@@ -17,6 +17,14 @@ import {
   formatDurationSeconds
 } from '../utils/course-parser.js';
 import {
+  classifyExamSection,
+  extractExamItems,
+  mergeAssignmentStatus,
+  detectActiveExamPeriod,
+  formatSemesterCode
+} from '../utils/exam-parser.js';
+import { openAnswerSheetPrintWindow } from '../utils/answer-sheet-generator.js';
+import {
   ACTIVE_FREE_MODELS,
   DEFAULT_FREE_MODEL,
   THINKING_LEVEL_META,
@@ -62,6 +70,14 @@ class MentariDashboard {
     this._currentFetchPromise = null;
     this._studentName = '';
     this._studentNim = '';
+    this._studentProdi = '';
+    this._activeSemesterName = '';
+    this.examItems = [];
+    this.examFilter = 'all';
+    this.expandedExamIds = new Set();
+    this._updateInfo = null;
+    this._autoCheckUpdate = true;
+    this._shownUpdateToast = false;
     this.currentTheme = ThemeHelper.detectSystemTheme();
     this._init();
   }
@@ -90,12 +106,25 @@ class MentariDashboard {
       this._prefetchData();
     });
 
+    // Muat preferensi user tambahan (Prodi untuk Kop Ujian & Auto-Check Update)
+    try {
+      const prefs = await Storage.get(['mentari_student_prodi', 'mentari_auto_check_update']);
+      this._studentProdi = String(prefs.mentari_student_prodi || '').trim();
+      this._autoCheckUpdate = prefs.mentari_auto_check_update !== false;
+      if (this._autoCheckUpdate) {
+        setTimeout(() => this._checkForExtensionUpdate(false, true), 2500);
+      }
+    } catch {}
+
     // Reset in-memory state when switching Mentari student accounts while keeping Gemini keys.
     window.addEventListener('mentari-account-switched', () => {
       this._fetchGeneration += 1;
       this.courses = [];
       this.activeForums = [];
       this.evaluations = [];
+      this.examItems = [];
+      this.expandedExamIds.clear();
+      this._activeSemesterName = '';
       this.courseDetails = {};
       this.hasSyncedCourseDetails = false;
       this.students = [];
@@ -114,6 +143,8 @@ class MentariDashboard {
       if (this.isOpen) {
         this._renderCourses([]);
         this._renderStudents([]);
+        this._renderExamTab();
+        this._renderTopBanners();
         const evalContainer = this.shadow?.getElementById('eval-list-container');
         if (evalContainer) evalContainer.innerHTML = '<div class="loading-text">Memuat data akun baru...</div>';
         const forumContainer = this.shadow?.getElementById('forum-list-container');
@@ -2180,6 +2211,381 @@ class MentariDashboard {
         color: #1e3a8a;
         border-color: #1e3a8a;
       }
+
+      /* Top banners and exam tab styles */
+      #dashboard-banners {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 10px 20px 6px;
+      }
+      #dashboard-banners:empty {
+        display: none;
+        padding: 0;
+      }
+      .top-banner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 9px 12px;
+        border-radius: 10px;
+        font-size: 12px;
+        line-height: 1.4;
+        border: 1px solid transparent;
+      }
+      .top-banner.update-banner {
+        background: rgba(37, 99, 235, 0.16);
+        border-color: rgba(59, 130, 246, 0.45);
+        color: #dbeafe;
+      }
+      .exam-pending-notice {
+        background: rgba(245, 158, 11, 0.12);
+        border: 1px solid rgba(245, 158, 11, 0.36);
+        color: #fde68a;
+        border-radius: 10px;
+        padding: 9px 12px;
+        font-size: 12px;
+        line-height: 1.4;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 10px;
+      }
+      .top-banner-left {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+        flex: 1;
+      }
+      .top-banner-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+      .banner-btn {
+        background: #f59e0b;
+        color: #111827;
+        border: none;
+        border-radius: 7px;
+        padding: 5px 10px;
+        font-size: 11px;
+        font-weight: 700;
+        cursor: pointer;
+        text-decoration: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+      }
+      .banner-btn.secondary {
+        background: rgba(255, 255, 255, 0.1);
+        color: #f8fafc;
+        border: 1px solid rgba(255, 255, 255, 0.24);
+      }
+      .tab-btn.hidden {
+        display: none !important;
+      }
+      .tab-pill-badge {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 18px;
+        height: 18px;
+        padding: 0 5px;
+        border-radius: 999px;
+        background: #f59e0b;
+        color: #0f172a;
+        font-size: 10.5px;
+        font-weight: 700;
+        line-height: 1;
+      }
+      .tab-pill-badge.hidden {
+        display: none;
+      }
+
+      .exam-card {
+        background: #1b1d24;
+        border: 1px solid rgba(255, 255, 255, 0.09);
+        border-radius: 12px;
+        padding: 14px 16px;
+        margin-bottom: 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .exam-card-head {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      .exam-card-title-wrap {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        min-width: 0;
+      }
+      .exam-card-tags {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .exam-type-badge {
+        font-size: 10px;
+        font-weight: 800;
+        padding: 2px 8px;
+        border-radius: 6px;
+        background: rgba(245, 158, 11, 0.2);
+        color: #fbbf24;
+        border: 1px solid rgba(245, 158, 11, 0.45);
+        letter-spacing: 0.4px;
+      }
+      .exam-status-pill {
+        font-size: 11px;
+        font-weight: 700;
+        padding: 3px 9px;
+        border-radius: 999px;
+        flex-shrink: 0;
+      }
+      .exam-status-pill.pending {
+        background: rgba(245, 158, 11, 0.16);
+        color: #fcd34d;
+        border: 1px solid rgba(245, 158, 11, 0.4);
+      }
+      .exam-status-pill.submitted {
+        background: rgba(59, 130, 246, 0.18);
+        color: #93c5fd;
+        border: 1px solid rgba(59, 130, 246, 0.45);
+      }
+      .exam-status-pill.graded {
+        background: rgba(16, 185, 129, 0.18);
+        color: #6ee7b7;
+        border: 1px solid rgba(16, 185, 129, 0.45);
+      }
+      .exam-course-title {
+        font-size: 14px;
+        font-weight: 700;
+        color: #f8fafc;
+      }
+      .exam-meta-line {
+        font-size: 12px;
+        color: #94a3b8;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+      .exam-hint-chip {
+        font-size: 10px;
+        font-weight: 600;
+        padding: 2px 7px;
+        border-radius: 6px;
+        background: rgba(255, 255, 255, 0.06);
+        color: #cbd5e1;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+      }
+      .exam-actions-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+      .exam-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 11.5px;
+        font-weight: 600;
+        padding: 6px 11px;
+        border-radius: 8px;
+        cursor: pointer;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: rgba(255, 255, 255, 0.06);
+        color: #f1f5f9;
+        text-decoration: none;
+      }
+      .exam-btn:hover {
+        background: rgba(255, 255, 255, 0.12);
+      }
+      .exam-btn:focus-visible,
+      .banner-btn:focus-visible,
+      .text-field-sm:focus-visible {
+        outline: 2px solid #60a5fa;
+        outline-offset: 2px;
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        .exam-btn,
+        .banner-btn {
+          transition: background 0.15s ease, transform 0.1s ease;
+        }
+        .exam-btn:active,
+        .banner-btn:active {
+          transform: translateY(1px);
+        }
+      }
+      .exam-btn.primary {
+        background: #1e3a8a;
+        border-color: #3b82f6;
+        color: #ffffff;
+      }
+      .exam-btn.amber {
+        background: rgba(245, 158, 11, 0.18);
+        border-color: rgba(245, 158, 11, 0.45);
+        color: #fcd34d;
+      }
+      .exam-instructions-box {
+        background: rgba(15, 23, 42, 0.65);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        border-radius: 8px;
+        padding: 10px 12px;
+        font-size: 12px;
+        color: #cbd5e1;
+        white-space: pre-wrap;
+        line-height: 1.5;
+        max-height: 190px;
+        overflow-y: auto;
+      }
+      .text-field-sm {
+        background: #0f1115;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        color: #f8fafc;
+        border-radius: 8px;
+        padding: 7px 11px;
+        font-size: 12px;
+        width: 220px;
+      }
+      .update-status-card {
+        background: rgba(255, 255, 255, 0.04);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 10px;
+        padding: 12px 14px;
+        font-size: 12px;
+        color: #cbd5e1;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .update-status-card.has-update {
+        background: rgba(16, 185, 129, 0.1);
+        border-color: rgba(16, 185, 129, 0.35);
+      }
+      .update-notes-box {
+        background: rgba(15, 23, 42, 0.55);
+        border-radius: 7px;
+        padding: 8px 10px;
+        font-size: 11.5px;
+        color: #e2e8f0;
+        white-space: pre-wrap;
+        max-height: 110px;
+        overflow-y: auto;
+      }
+
+      /* Light theme overrides untuk Ujian & Update */
+      .modal.theme-light .exam-pending-notice {
+        background: #fffbeb;
+        border-color: #fde68a;
+        color: #92400e;
+      }
+      .modal.theme-light .tab-pill-badge {
+        background: #b45309;
+        color: #ffffff;
+      }
+      .modal.theme-light .exam-btn:focus-visible,
+      .modal.theme-light .banner-btn:focus-visible,
+      .modal.theme-light .text-field-sm:focus-visible {
+        outline-color: #2563eb;
+      }
+      .modal.theme-light .top-banner.update-banner {
+        background: #eff6ff;
+        border-color: #bfdbfe;
+        color: #1e3a8a;
+      }
+      .modal.theme-light .banner-btn.secondary {
+        background: #ffffff;
+        color: #0f172a;
+        border-color: #cbd5e1;
+      }
+      .modal.theme-light .exam-card {
+        background: #ffffff;
+        border-color: #e2e8f0;
+        box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+      }
+      .modal.theme-light .exam-course-title {
+        color: #0f172a;
+      }
+      .modal.theme-light .exam-meta-line {
+        color: #475569;
+      }
+      .modal.theme-light .exam-type-badge {
+        background: #fffbeb;
+        color: #b45309;
+        border-color: #fde68a;
+      }
+      .modal.theme-light .exam-status-pill.pending {
+        background: #fffbeb;
+        color: #b45309;
+        border-color: #fcd34d;
+      }
+      .modal.theme-light .exam-status-pill.submitted {
+        background: #eff6ff;
+        color: #1e40af;
+        border-color: #bfdbfe;
+      }
+      .modal.theme-light .exam-status-pill.graded {
+        background: #ecfdf5;
+        color: #047857;
+        border-color: #a7f3d0;
+      }
+      .modal.theme-light .exam-hint-chip {
+        background: #f1f5f9;
+        color: #334155;
+        border-color: #cbd5e1;
+      }
+      .modal.theme-light .exam-btn {
+        background: #f8fafc;
+        color: #0f172a;
+        border-color: #cbd5e1;
+      }
+      .modal.theme-light .exam-btn:hover {
+        background: #e2e8f0;
+      }
+      .modal.theme-light .exam-btn.primary {
+        background: #1e3a8a;
+        color: #ffffff;
+        border-color: #1e3a8a;
+      }
+      .modal.theme-light .exam-btn.amber {
+        background: #fffbeb;
+        color: #b45309;
+        border-color: #fde68a;
+      }
+      .modal.theme-light .exam-instructions-box {
+        background: #f8fafc;
+        border-color: #e2e8f0;
+        color: #334155;
+      }
+      .modal.theme-light .text-field-sm {
+        background: #ffffff;
+        border-color: #cbd5e1;
+        color: #0f172a;
+      }
+      .modal.theme-light .update-status-card {
+        background: #f8fafc;
+        border-color: #cbd5e1;
+        color: #334155;
+      }
+      .modal.theme-light .update-status-card.has-update {
+        background: #ecfdf5;
+        border-color: #a7f3d0;
+        color: #065f46;
+      }
+      .modal.theme-light .update-notes-box {
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        color: #1e293b;
+      }
     `;
 
     const overlay = document.createElement('div');
@@ -2203,6 +2609,8 @@ class MentariDashboard {
           </div>
         </div>
 
+        <div id="dashboard-banners"></div>
+
         <div class="tabs-bar" role="tablist">
           <button class="tab-btn active" type="button" role="tab" aria-selected="true" data-tab="tab-forums">
             <svg width="14" height="14" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
@@ -2211,6 +2619,11 @@ class MentariDashboard {
           <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="tab-evaluations">
             <svg width="14" height="14" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
             Kuis & Evaluasi
+          </button>
+          <button class="tab-btn hidden" id="tab-btn-exams" type="button" role="tab" aria-selected="false" data-tab="tab-exams">
+            <svg width="14" height="14" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="M9 14l2 2 4-4"/></svg>
+            Ujian
+            <span id="exam-tab-badge" class="tab-pill-badge hidden"></span>
           </button>
           <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="tab-courses">
             <svg width="14" height="14" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
@@ -2240,6 +2653,13 @@ class MentariDashboard {
           <div id="eval-controls-bar"></div>
           <div id="eval-list-container">
             <div class="loading-text">Memuat data kuis & evaluasi...</div>
+          </div>
+        </div>
+
+        <div class="tab-content" id="tab-exams">
+          <div id="exam-controls-bar"></div>
+          <div id="exam-list-container">
+            <div class="loading-text">Memindai jadwal UTS/UAS aktif...</div>
           </div>
         </div>
 
@@ -2336,6 +2756,34 @@ class MentariDashboard {
               </div>
               <input type="checkbox" id="toggle-auto-fallback" style="cursor:pointer; width:18px; height:18px;">
             </div>
+
+            <div class="settings-item">
+              <div class="settings-info">
+                <h4>Program Studi (Kop Lembar Jawaban)</h4>
+                <p>Disimpan otomatis ke kop cetak Lembar Jawaban Kosong UNPAM (UTS/UAS).</p>
+              </div>
+              <input type="text" id="input-student-prodi" class="text-field-sm" placeholder="Contoh: S1 PGSD">
+            </div>
+
+            <div class="settings-item">
+              <div class="settings-info">
+                <h4>Cek Pembaruan Otomatis (GitHub)</h4>
+                <p>Periksa rilis terbaru setiap membuka Mentari (dengan jeda cache 6 jam).</p>
+              </div>
+              <input type="checkbox" id="toggle-auto-update" style="cursor:pointer; width:18px; height:18px;">
+            </div>
+
+            <div class="settings-item">
+              <div class="settings-info">
+                <h4>Pembaruan Ekstensi</h4>
+                <p id="installed-version-label">Versi terpasang: v2.2.0</p>
+              </div>
+              <button class="btn-config" id="btn-check-update" type="button">Periksa Pembaruan</button>
+            </div>
+
+            <div class="update-status-card" id="update-status-box">
+              <div>Status pembaruan belum diperiksa. Klik <b>Periksa Pembaruan</b> untuk mengecek rilis GitHub.</div>
+            </div>
           </div>
         </div>
       </div>
@@ -2403,10 +2851,13 @@ class MentariDashboard {
         this.shadow.getElementById(targetId)?.classList.add('active');
         if (targetId === 'tab-courses') {
           this._renderCourses(this.courses);
+        } else if (targetId === 'tab-exams') {
+          this._renderExamTab();
         } else if (targetId === 'tab-students') {
           this._renderStudents(this.students);
         } else if (targetId === 'tab-settings') {
           this._renderModelStatusPanel();
+          this._renderUpdatePanel();
         }
       });
     });
@@ -2541,6 +2992,51 @@ class MentariDashboard {
       });
     }
 
+    const inpStudentProdi = this.shadow.getElementById('input-student-prodi');
+    if (inpStudentProdi) {
+      Storage.get('mentari_student_prodi').then(({ mentari_student_prodi }) => {
+        const val = String(mentari_student_prodi || '').trim();
+        this._studentProdi = val;
+        inpStudentProdi.value = val;
+      });
+      inpStudentProdi.addEventListener('input', () => {
+        this._studentProdi = inpStudentProdi.value.trim();
+        Storage.set({ mentari_student_prodi: this._studentProdi });
+      });
+    }
+
+    const installedLabel = this.shadow.getElementById('installed-version-label');
+    if (installedLabel) {
+      let ver = '2.2.0';
+      try {
+        if (Storage.isContextValid() && chrome.runtime?.getManifest) {
+          ver = chrome.runtime.getManifest().version || ver;
+        }
+      } catch {}
+      installedLabel.textContent = `Versi terpasang: v${ver}`;
+    }
+
+    const toggleAutoUpdate = this.shadow.getElementById('toggle-auto-update');
+    if (toggleAutoUpdate) {
+      Storage.get('mentari_auto_check_update').then(({ mentari_auto_check_update }) => {
+        const enabled = mentari_auto_check_update !== false;
+        this._autoCheckUpdate = enabled;
+        toggleAutoUpdate.checked = enabled;
+      });
+      toggleAutoUpdate.addEventListener('change', () => {
+        this._autoCheckUpdate = toggleAutoUpdate.checked;
+        Storage.set({ mentari_auto_check_update: this._autoCheckUpdate });
+        Toast.info(`Cek pembaruan otomatis: ${this._autoCheckUpdate ? 'Aktif' : 'Nonaktif'}`);
+      });
+    }
+
+    const btnCheckUpdate = this.shadow.getElementById('btn-check-update');
+    if (btnCheckUpdate) {
+      btnCheckUpdate.addEventListener('click', () => {
+        this._checkForExtensionUpdate(true, false);
+      });
+    }
+
     // Theme Switcher Triggers
     const btnThemeToggle = this.shadow.getElementById('btn-theme-toggle');
     if (btnThemeToggle) {
@@ -2560,6 +3056,9 @@ class MentariDashboard {
     // Apply active theme immediately to DOM
     this._applyTheme(this.currentTheme);
     this._renderModelStatusPanel();
+    this._renderUpdatePanel();
+    this._renderTopBanners();
+    this._renderExamTab();
 
     // Draggable Modal
     const modalEl = this.shadow.querySelector('.modal');
@@ -2759,6 +3258,8 @@ class MentariDashboard {
       const cachedCourses = userCache?.courses || (userId === 'default' ? (stored.mentari_cached_courses || []) : []);
       const cachedForums = userCache?.forums || (userId === 'default' ? (stored.mentari_cached_forums || []) : []);
       const cachedEvals = userCache?.evaluations || [];
+      const cachedExams = Array.isArray(userCache?.examItems) ? userCache.examItems : [];
+      this._activeSemesterName = String(userCache?.activeSemesterName || this._activeSemesterName || '');
       this.courseDetails = (userCache?.courseDetails && typeof userCache.courseDetails === 'object') ? userCache.courseDetails : {};
       this.hasSyncedCourseDetails = Object.keys(this.courseDetails).length > 0;
       this.students = Array.isArray(userCache?.students) ? userCache.students : [];
@@ -2778,9 +3279,330 @@ class MentariDashboard {
         this.evaluations = cachedEvals;
         this._renderEvaluations(cachedEvals);
       }
+      this.examItems = cachedExams;
+      this._renderExamTab();
+      this._renderTopBanners();
     } catch (e) {
       console.log('[Mentari Mod] Info cache status:', e.message);
     }
+  }
+
+  _switchToTab(targetId) {
+    if (!this.shadow) return;
+    const btn = this.shadow.querySelector(`.tab-btn[data-tab="${targetId}"]`);
+    if (btn && !btn.classList.contains('hidden')) {
+      btn.click();
+    }
+  }
+
+  _openExtensionsPage() {
+    if (!Storage.isContextValid()) {
+      Toast.warning('Context ekstensi baru dimuat ulang. Buka chrome://extensions/ dari tab baru.');
+      return;
+    }
+    chrome.runtime.sendMessage({ action: 'openExtensionsPage' }, (res) => {
+      if (chrome.runtime?.lastError || !res?.success) {
+        Toast.info('Silakan buka chrome://extensions/ di tab baru untuk reload ekstensi.');
+      }
+    });
+  }
+
+  _checkForExtensionUpdate(force = false, silent = false) {
+    if (!Storage.isContextValid()) return;
+    const btnCheck = this.shadow?.getElementById('btn-check-update');
+    if (btnCheck && !silent) {
+      btnCheck.disabled = true;
+      btnCheck.textContent = 'Memeriksa...';
+    }
+
+    chrome.runtime.sendMessage({ action: 'checkExtensionUpdate', force }, (res) => {
+      if (btnCheck && !silent) {
+        btnCheck.disabled = false;
+        btnCheck.textContent = 'Periksa Pembaruan';
+      }
+      if (chrome.runtime?.lastError || !res) {
+        if (!silent) Toast.warning('Gagal memeriksa pembaruan ekstensi.');
+        return;
+      }
+
+      this._updateInfo = res;
+      this._renderUpdatePanel();
+      this._renderTopBanners();
+
+      if (res.hasUpdate && silent && !this._shownUpdateToast) {
+        this._shownUpdateToast = true;
+        Toast.info(`Pembaruan Mentari Mod v${res.latestVersion} tersedia. Buka Pengaturan untuk unduh ZIP.`, 6000);
+      } else if (!silent) {
+        if (!res.success) {
+          Toast.warning(res.error || 'Gagal menghubungi GitHub.');
+        } else if (res.hasUpdate) {
+          Toast.success(`Pembaruan v${res.latestVersion} tersedia!`);
+        } else {
+          Toast.info(`Ekstensi sudah versi terbaru (v${res.currentVersion}).`);
+        }
+      }
+    });
+  }
+
+  _renderUpdatePanel() {
+    const box = this.shadow?.getElementById('update-status-box');
+    if (!box) return;
+    const info = this._updateInfo;
+    if (!info) {
+      box.classList.remove('has-update');
+      box.innerHTML = '<div>Status pembaruan belum diperiksa. Klik <b>Periksa Pembaruan</b> untuk mengecek rilis GitHub.</div>';
+      return;
+    }
+    if (!info.success) {
+      box.classList.remove('has-update');
+      box.innerHTML = `<div style="color:#f59e0b;font-weight:600;">${escapeHtml(info.error || 'Gagal memeriksa rilis terbaru.')}</div>`;
+      return;
+    }
+
+    if (info.hasUpdate) {
+      box.classList.add('has-update');
+      const dlHref = escapeHtml(info.zipDownloadUrl || info.releaseUrl);
+      const dlLabel = info.zipFileName ? `Unduh ${escapeHtml(info.zipFileName)}` : 'Buka Halaman Rilis';
+      const notesHtml = info.releaseNotes
+        ? `<div class="update-notes-box">${escapeHtml(info.releaseNotes)}</div>`
+        : '';
+      box.innerHTML = `
+        <div style="font-weight:700;">Tersedia Versi Baru: v${escapeHtml(info.latestVersion)} (Terpasang: v${escapeHtml(info.currentVersion)})</div>
+        ${notesHtml}
+        <div class="exam-actions-row">
+          <a class="exam-btn primary" href="${dlHref}" target="_blank" rel="noopener noreferrer" download>${dlLabel}</a>
+          <button class="exam-btn" id="btn-panel-open-ext" type="button">Buka chrome://extensions</button>
+          <a class="exam-btn" href="${escapeHtml(info.releaseUrl)}" target="_blank" rel="noopener noreferrer">Detail Rilis</a>
+        </div>
+        <div style="font-size:11px;opacity:0.9;">
+          Cara update aman: Ekstrak &amp; timpa isi folder ekstensi lama, lalu klik Reload (ikon putar) di chrome://extensions. API Key &amp; pengaturan tidak hilang.
+        </div>
+      `;
+      box.querySelector('#btn-panel-open-ext')?.addEventListener('click', () => this._openExtensionsPage());
+    } else {
+      box.classList.remove('has-update');
+      const checkedStr = info.checkedAt ? new Date(info.checkedAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) : '';
+      const timeSuffix = checkedStr ? `, dicek pukul ${escapeHtml(checkedStr)} WIB` : '';
+      const latestText = info.latestVersion ? `<b>v${escapeHtml(info.latestVersion)}</b>` : 'terbaru';
+      const summaryLine = info.isAheadOfRemote
+        ? `Versi terpasang <b>v${escapeHtml(info.currentVersion)}</b> lebih baru dari rilis GitHub terbaru (${latestText})${timeSuffix}.`
+        : `Versi terpasang <b>v${escapeHtml(info.currentVersion)}</b> sudah sama dengan rilis terbaru di GitHub (${latestText})${timeSuffix}.`;
+      box.innerHTML = `
+        <div>${summaryLine}</div>
+        <div class="exam-actions-row">
+          <a class="exam-btn" href="${escapeHtml(info.releaseUrl || 'https://github.com/Abubkr12/Mentari-Unpam/releases')}" target="_blank" rel="noopener noreferrer">Lihat Rilis GitHub</a>
+        </div>
+      `;
+    }
+  }
+
+  _renderTopBanners() {
+    const container = this.shadow?.getElementById('dashboard-banners');
+    if (!container) return;
+    const parts = [];
+
+    if (this._updateInfo?.hasUpdate) {
+      const dlHref = escapeHtml(this._updateInfo.zipDownloadUrl || this._updateInfo.releaseUrl);
+      parts.push(`
+        <div class="top-banner update-banner">
+          <div class="top-banner-left">
+            <svg width="15" height="15" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span>Pembaruan <b>v${escapeHtml(this._updateInfo.latestVersion)}</b> tersedia (terpasang v${escapeHtml(this._updateInfo.currentVersion)})</span>
+          </div>
+          <div class="top-banner-actions">
+            <a class="banner-btn" href="${dlHref}" target="_blank" rel="noopener noreferrer" download>Unduh ZIP</a>
+            <button class="banner-btn secondary" id="btn-banner-open-ext" type="button">chrome://extensions</button>
+          </div>
+        </div>
+      `);
+    }
+
+    container.innerHTML = parts.join('');
+    container.querySelector('#btn-banner-open-ext')?.addEventListener('click', () => this._openExtensionsPage());
+  }
+
+  _renderExamTab() {
+    if (!this.shadow) return;
+    const tabBtn = this.shadow.getElementById('tab-btn-exams');
+    const tabBadge = this.shadow.getElementById('exam-tab-badge');
+    const controlsBar = this.shadow.getElementById('exam-controls-bar');
+    const listContainer = this.shadow.getElementById('exam-list-container');
+
+    const allExams = Array.isArray(this.examItems) ? this.examItems : [];
+    const pendingTotal = allExams.filter(i => i.status === 'PENDING').length;
+
+    if (tabBtn) {
+      const shouldShow = allExams.length > 0;
+      tabBtn.classList.toggle('hidden', !shouldShow);
+      if (!shouldShow && tabBtn.classList.contains('active')) {
+        this._switchToTab('tab-forums');
+      }
+    }
+    if (tabBadge) {
+      tabBadge.textContent = pendingTotal > 0 ? String(pendingTotal) : '';
+      tabBadge.classList.toggle('hidden', pendingTotal === 0);
+      if (pendingTotal > 0) {
+        tabBadge.setAttribute('aria-label', `${pendingTotal} ujian belum dikumpulkan`);
+        tabBadge.title = `${pendingTotal} ujian belum dikumpulkan`;
+      } else {
+        tabBadge.removeAttribute('aria-label');
+        tabBadge.removeAttribute('title');
+      }
+    }
+
+    if (!controlsBar || !listContainer) return;
+
+    const doneTotal = allExams.length - pendingTotal;
+    const summary = detectActiveExamPeriod(allExams);
+    const pendingNoticeHtml = (summary.activePeriod && summary.periodPendingCount > 0)
+      ? `
+        <div class="exam-pending-notice" role="status">
+          <svg width="15" height="15" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+          <span><b>Periode ${escapeHtml(summary.activePeriod)} aktif:</b> ${summary.periodPendingCount} dari ${summary.periodItems.length} mata kuliah belum dikumpulkan.</span>
+        </div>
+      `
+      : '';
+
+    controlsBar.innerHTML = `
+      ${pendingNoticeHtml}
+      <div class="forum-filter-pills" style="margin-bottom:10px;">
+        <button class="filter-pill ${this.examFilter === 'all' ? 'active' : ''}" data-ef="all" type="button">Semua (${allExams.length})</button>
+        <button class="filter-pill ${this.examFilter === 'pending' ? 'active' : ''}" data-ef="pending" type="button">Belum Dikumpulkan (${pendingTotal})</button>
+        <button class="filter-pill ${this.examFilter === 'done' ? 'active' : ''}" data-ef="done" type="button">Terkumpul / Dinilai (${doneTotal})</button>
+      </div>
+    `;
+    controlsBar.querySelectorAll('[data-ef]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        this.examFilter = btn.getAttribute('data-ef') || 'all';
+        this._renderExamTab();
+      });
+    });
+
+    if (allExams.length === 0) {
+      listContainer.innerHTML = '<div class="empty-state">Belum ada section UTS atau UAS terdeteksi pada mata kuliah aktif.</div>';
+      return;
+    }
+
+    const filtered = allExams.filter(item => {
+      if (this.examFilter === 'pending') return item.status === 'PENDING';
+      if (this.examFilter === 'done') return item.status !== 'PENDING';
+      return true;
+    });
+
+    if (filtered.length === 0) {
+      listContainer.innerHTML = '<div class="empty-state">Tidak ada item ujian pada filter ini.</div>';
+      return;
+    }
+
+    const fmtTime = (iso) => {
+      if (!iso) return '';
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return '';
+      return d.toLocaleString('id-ID', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+    };
+
+    listContainer.innerHTML = filtered.map((item) => {
+      const statusClass = item.status === 'GRADED' ? 'graded' : (item.status === 'SUBMITTED' ? 'submitted' : 'pending');
+      const statusLabel = item.status === 'GRADED'
+        ? `Dinilai: ${escapeHtml(item.grade)}`
+        : (item.status === 'SUBMITTED' ? 'Sudah Dikumpulkan' : 'Belum Dikumpulkan');
+
+      const deadlineText = item.deadline?.label ? `Tenggat: ${escapeHtml(item.deadline.label)}` : 'Tenggat: Cek instruksi dosen';
+      const hintChips = (item.hints || []).map(h => `<span class="exam-hint-chip" title="Terdeteksi dari teks instruksi dosen">${escapeHtml(h)}</span>`).join('');
+      const isExpanded = this.expandedExamIds.has(item.id);
+      const submittedTime = fmtTime(item.submittedAt);
+
+      const isInternalAction = /^https:\/\/mentari\.unpam\.ac\.id\//i.test(item.actionUrl || '');
+      const isInternalQuestionFile = /^https:\/\/mentari\.unpam\.ac\.id\//i.test(item.questionFileUrl || '');
+      const isInternalSubmittedFile = /^https:\/\/mentari\.unpam\.ac\.id\//i.test(item.submittedFileUrl || '');
+
+      const questionBtnHtml = item.questionFileUrl
+        ? (isInternalQuestionFile
+          ? `<a class="exam-btn primary" href="${escapeHtml(item.questionFileUrl)}" download>Unduh Soal</a>`
+          : `<a class="exam-btn primary" href="${escapeHtml(item.questionFileUrl)}" target="_blank" rel="noopener noreferrer" download>Unduh Soal</a>`)
+        : '';
+
+      const actionBtnHtml = isInternalAction
+        ? `<a class="exam-btn" href="${escapeHtml(item.actionUrl)}">Buka Assignment</a>`
+        : `<a class="exam-btn" href="${escapeHtml(item.actionUrl)}" target="_blank" rel="noopener noreferrer">Buka Tautan</a>`;
+
+      const submittedBtnHtml = item.submittedFileUrl
+        ? (isInternalSubmittedFile
+          ? `<a class="exam-btn" href="${escapeHtml(item.submittedFileUrl)}" download>File Jawaban</a>`
+          : `<a class="exam-btn" href="${escapeHtml(item.submittedFileUrl)}" target="_blank" rel="noopener noreferrer">File Jawaban</a>`)
+        : '';
+
+      return `
+        <div class="exam-card" data-exam-id="${escapeHtml(item.id)}">
+          <div class="exam-card-head">
+            <div class="exam-card-title-wrap">
+              <div class="exam-card-tags">
+                <span class="exam-type-badge">${escapeHtml(item.examType)}</span>
+                <span class="exam-hint-chip">${escapeHtml(item.tipe)}</span>
+                ${item.kelas ? `<span class="exam-hint-chip">${escapeHtml(item.kelas)}</span>` : ''}
+                ${hintChips}
+              </div>
+              <div class="exam-course-title">${escapeHtml(item.courseTitle)}</div>
+              <div class="exam-meta-line">
+                ${item.lecturer ? `<span>Dosen: ${escapeHtml(item.lecturer)}</span>` : ''}
+                <span>${deadlineText}</span>
+              </div>
+            </div>
+            <span class="exam-status-pill ${statusClass}">${statusLabel}</span>
+          </div>
+
+          ${submittedTime || item.gradeComment ? `
+            <div class="exam-meta-line">
+              ${submittedTime ? `<span>Dikumpulkan: ${escapeHtml(submittedTime)} WIB</span>` : ''}
+              ${item.gradeComment ? `<span>Catatan Nilai: ${escapeHtml(item.gradeComment)}</span>` : ''}
+            </div>
+          ` : ''}
+
+          <div class="exam-actions-row">
+            ${questionBtnHtml}
+            ${actionBtnHtml}
+            ${submittedBtnHtml}
+            <button class="exam-btn amber" data-print-variant="lined" data-exam-id="${escapeHtml(item.id)}" type="button">Kop Bergaris</button>
+            <button class="exam-btn amber" data-print-variant="plain" data-exam-id="${escapeHtml(item.id)}" type="button">Kop Polos</button>
+            ${item.instructionsText ? `<button class="exam-btn" data-toggle-instr="${escapeHtml(item.id)}" type="button">${isExpanded ? 'Tutup Instruksi' : 'Lihat Instruksi'}</button>` : ''}
+          </div>
+
+          ${isExpanded && item.instructionsText ? `<div class="exam-instructions-box">${escapeHtml(item.instructionsText)}</div>` : ''}
+        </div>
+      `;
+    }).join('');
+
+    listContainer.querySelectorAll('[data-toggle-instr]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-toggle-instr');
+        if (this.expandedExamIds.has(id)) this.expandedExamIds.delete(id);
+        else this.expandedExamIds.add(id);
+        this._renderExamTab();
+      });
+    });
+
+    listContainer.querySelectorAll('[data-print-variant]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-print-variant');
+        const examId = btn.getAttribute('data-exam-id');
+        const targetItem = allExams.find(x => x.id === examId);
+        if (!targetItem) return;
+        const result = openAnswerSheetPrintWindow({
+          variant: id === 'plain' ? 'plain' : 'lined',
+          pageCount: 2,
+          studentName: this._studentName,
+          studentNim: this._studentNim,
+          semesterLabel: targetItem.semesterLabel || this._activeSemesterName,
+          kelas: targetItem.kelas,
+          prodi: this._studentProdi,
+          courseTitle: targetItem.courseTitle,
+          lecturer: targetItem.lecturer
+        });
+        if (!result.ok) {
+          Toast.warning('Popup cetak diblokir browser. Izinkan popup untuk mentari.unpam.ac.id lalu coba lagi.');
+        }
+      });
+    });
   }
 
   // ─── Render: Courses ──────────────────────────────────────────────────────────
@@ -8020,7 +8842,21 @@ class MentariDashboard {
         const rawToken = await UnpamAuth.getAuthToken();
         await this._resolveStudentIdentity(rawToken);
 
-        const res = await fetch('https://mentari.unpam.ac.id/api/user-course?page=1&limit=50', options);
+        const [res, semRes] = await Promise.all([
+          fetch('https://mentari.unpam.ac.id/api/user-course?page=1&limit=50', options),
+          fetch('https://mentari.unpam.ac.id/api/semester?page=1&limit=20', options).catch(() => null)
+        ]);
+
+        if (semRes && semRes.ok) {
+          try {
+            const semJson = await semRes.json();
+            const semList = Array.isArray(semJson?.data) ? semJson.data : (Array.isArray(semJson) ? semJson : []);
+            const activeSem = semList.find(s => s?.active) || semList[0];
+            if (activeSem?.nama_semester) {
+              this._activeSemesterName = String(activeSem.nama_semester).trim();
+            }
+          } catch {}
+        }
 
         if (res.status === 401) {
           const currentToken = await UnpamAuth.getAuthToken();
@@ -8067,6 +8903,7 @@ class MentariDashboard {
 
         const forumItems = [];
         const evalItems = [];
+        const examItemsCollected = [];
         const courseDetailsMap = {};
         const studentSourceEntries = [];
         const chunkSize = 3;
@@ -8126,14 +8963,17 @@ class MentariDashboard {
 
               // Scan seluruh section secara dinamis (tanpa batas pertemuan)
               for (const section of sections) {
+                const isExamSec = Boolean(classifyExamSection(section));
                 let meetingNum = null;
                 const match = (section.nama_section || '').match(/(?:Pertemuan|Meeting)\s*(\d+)/i);
-                if (match) {
-                  meetingNum = parseInt(match[1], 10);
-                } else if (typeof section.urutan === 'number' && section.urutan > 0) {
-                  meetingNum = section.urutan;
+                if (!isExamSec) {
+                  if (match) {
+                    meetingNum = parseInt(match[1], 10);
+                  } else if (typeof section.urutan === 'number' && section.urutan > 0) {
+                    meetingNum = section.urutan;
+                  }
+                  if (meetingNum !== null) knownMeetings.add(meetingNum);
                 }
-                if (meetingNum !== null) knownMeetings.add(meetingNum);
 
                 const subSections = section.sub_section || [];
                 const sectionName = section.nama_section || (meetingNum ? `Pertemuan ${meetingNum}` : `Pertemuan ${section.urutan || ''}`);
@@ -8353,6 +9193,26 @@ class MentariDashboard {
               };
 
               forumItems.push(...courseForumItems);
+
+              // Ekstrak & sinkronkan status Ujian (UTS / UAS) untuk mata kuliah ini
+              const semLabel = this._activeSemesterName || formatSemesterCode(c?.id_semester_registrasi);
+              const courseExams = extractExamItems(c, cData, courseLecturer, semLabel);
+              if (courseExams.length > 0) {
+                const enrichedExams = await Promise.all(courseExams.map(async (ex) => {
+                  let nextEx = { ...ex, lecturer: ex.lecturer || courseLecturer || '' };
+                  if (nextEx.tipe === 'ASSIGNMENT' && nextEx.subSectionId) {
+                    try {
+                      const aRes = await fetch(`https://mentari.unpam.ac.id/api/assignment/${encodeURIComponent(nextEx.subSectionId)}`, options);
+                      if (aRes.ok) {
+                        const aData = await aRes.json();
+                        nextEx = mergeAssignmentStatus(nextEx, aData);
+                      }
+                    } catch {}
+                  }
+                  return nextEx;
+                }));
+                examItemsCollected.push(...enrichedExams);
+              }
             } catch (err) {}
           }));
         }
@@ -8366,8 +9226,17 @@ class MentariDashboard {
 
         if (fetchGen !== this._fetchGeneration) return;
 
+        examItemsCollected.sort((a, b) => {
+          const rankStatus = s => (s === 'PENDING' ? 0 : (s === 'SUBMITTED' ? 1 : 2));
+          const ds = rankStatus(a.status) - rankStatus(b.status);
+          if (ds !== 0) return ds;
+          if (a.examType !== b.examType) return a.examType === 'UAS' ? -1 : 1;
+          return a.courseTitle.localeCompare(b.courseTitle, 'id', { sensitivity: 'base' });
+        });
+
         this.activeForums = forumItems;
         this.evaluations = evalItems;
+        this.examItems = examItemsCollected;
         this.courseDetails = courseDetailsMap;
         this.hasSyncedCourseDetails = true;
         if (studentSourceEntries.length > 0 || list.length === 0) {
@@ -8381,6 +9250,8 @@ class MentariDashboard {
           this._renderEvaluations(evalItems);
           this._renderCourses(list);
           this._renderStudents(this.students);
+          this._renderExamTab();
+          this._renderTopBanners();
         }
 
         // Simpan ke Cache berdasar identitas user (Multi-User safe)
@@ -8393,6 +9264,8 @@ class MentariDashboard {
             courses: list,
             forums: forumItems,
             evaluations: evalItems,
+            examItems: this.examItems,
+            activeSemesterName: this._activeSemesterName,
             courseDetails: this.courseDetails,
             students: this.students,
             courseForumsMeta: this.courseForumsMeta,

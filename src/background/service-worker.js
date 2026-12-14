@@ -10,6 +10,7 @@ import {
   THINKING_LEVEL_META,
   resolveThinkingLevelForModel
 } from '../utils/models.js';
+import { compareVersions, normalizeVersion, parseGithubRelease } from '../utils/semver.js';
 
 const GEMINI_MODELS_DEFAULT = ACTIVE_FREE_MODELS;
 const ACTIVE_FREE_MODEL_IDS = VALID_FREE_MODEL_IDS;
@@ -18,17 +19,26 @@ const ACTIVE_FREE_MODEL_IDS = VALID_FREE_MODEL_IDS;
 chrome.runtime.onInstalled.addListener(async (details) => {
   console.log('[Service Worker] Mentari Mod Modern Edition terpasang:', details.reason);
 
-  const current = await chrome.storage.local.get(['gemini_model', 'gemini_thinking_level', 'available_models']);
+  const current = await chrome.storage.local.get([
+    'gemini_model',
+    'gemini_thinking_level',
+    'available_models',
+    'mentari_auto_check_update'
+  ]);
   const nextModel = ACTIVE_FREE_MODEL_IDS.includes(current.gemini_model)
     ? current.gemini_model
     : DEFAULT_FREE_MODEL;
   const nextThinking = resolveThinkingLevelForModel(nextModel, current.gemini_thinking_level);
 
-  await chrome.storage.local.set({
+  const initPayload = {
     gemini_model: nextModel,
     gemini_thinking_level: nextThinking,
     available_models: GEMINI_MODELS_DEFAULT
-  });
+  };
+  if (current.mentari_auto_check_update === undefined) {
+    initPayload.mentari_auto_check_update = true;
+  }
+  await chrome.storage.local.set(initPayload);
 });
 
 // Listener untuk pesan dari Content Script / Popup
@@ -83,7 +93,17 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       return true;
 
     case 'checkExtensionUpdate':
-      handleCheckUpdate().then(sendResponse);
+      handleCheckUpdate(Boolean(request.force)).then(sendResponse);
+      return true;
+
+    case 'openExtensionsPage':
+      chrome.tabs.create({ url: 'chrome://extensions/' }, () => {
+        if (chrome.runtime.lastError) {
+          sendResponse({ success: false, error: chrome.runtime.lastError.message });
+        } else {
+          sendResponse({ success: true });
+        }
+      });
       return true;
 
     default:
@@ -650,24 +670,59 @@ async function handleGenerateContent({ prompt, systemInstruction = '', model = n
   };
 }
 
+const UPDATE_CHECK_TTL_MS = 6 * 60 * 60 * 1000;
+const GITHUB_LATEST_RELEASE_URL = 'https://api.github.com/repos/Abubkr12/Mentari-Unpam/releases/latest';
+
 /**
- * Cek pembaruan rilis resmi di GitHub
+ * Cek pembaruan rilis resmi di GitHub dengan cache 6 jam (bisa di-force manual).
  */
-async function handleCheckUpdate() {
+async function handleCheckUpdate(force = false) {
+  const currentVersion = normalizeVersion(chrome.runtime.getManifest()?.version || '0.0.0');
   try {
-    const res = await fetch('https://api.github.com/repos/Abubkr12/Mentari-Unpam/releases/latest', {
-      headers: { 'Accept': 'application/vnd.github.v3+json' }
-    });
-    if (res.ok) {
-      const data = await res.json();
-      return {
-        success: true,
-        latestVersion: data.tag_name,
-        releaseUrl: data.html_url
-      };
+    if (!force) {
+      const stored = await chrome.storage.local.get(['mentari_update_check_cache']);
+      const cached = stored?.mentari_update_check_cache;
+      if (
+        cached &&
+        cached.success &&
+        cached.currentVersion === currentVersion &&
+        typeof cached.checkedAt === 'number' &&
+        (Date.now() - cached.checkedAt) < UPDATE_CHECK_TTL_MS
+      ) {
+        const cmp = compareVersions(cached.latestVersion, currentVersion);
+        return {
+          ...cached,
+          hasUpdate: cmp > 0,
+          isAheadOfRemote: cmp < 0,
+          fromCache: true
+        };
+      }
     }
+
+    const res = await fetch(GITHUB_LATEST_RELEASE_URL, {
+      headers: { 'Accept': 'application/vnd.github.v3+json' },
+      cache: force ? 'no-store' : 'default'
+    });
+
+    if (!res.ok) {
+      const rateMsg = (res.status === 403 || res.status === 429)
+        ? 'Batas akses GitHub API tercapai, coba lagi nanti.'
+        : `Gagal cek rilis GitHub (HTTP ${res.status}).`;
+      return { success: false, currentVersion, error: rateMsg };
+    }
+
+    const data = await res.json();
+    const payload = parseGithubRelease(data, currentVersion);
+
+    if (payload.success) {
+      await chrome.storage.local.set({ mentari_update_check_cache: payload });
+    }
+    return payload;
   } catch (e) {
-    // Silent fail jika offline
+    return {
+      success: false,
+      currentVersion,
+      error: e?.message || 'Tidak dapat menghubungi GitHub saat ini.'
+    };
   }
-  return { success: false };
 }
