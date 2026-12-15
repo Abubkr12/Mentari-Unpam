@@ -58,6 +58,169 @@ export function formatSemesterCode(code) {
 }
 
 /**
+ * Ekstrak nomor semester mahasiswa dari kode kelas resmi UNPAM (misal "04GSDE003" -> "4").
+ */
+export function extractSemesterNumberFromClass(kelas) {
+  const clean = String(kelas || '').trim().toUpperCase();
+  const match = clean.match(/^0?([1-9]\d?)[A-Z]{2,}/);
+  if (!match) return '';
+  const num = parseInt(match[1], 10);
+  if (!Number.isFinite(num) || num < 1 || num > 14) return '';
+  return String(num);
+}
+
+/**
+ * Simpulkan semester aktif mahasiswa dari mayoritas kode kelas mata kuliah (fallback estimasi NIM).
+ */
+export function inferStudentSemester(courses, studentNim = '') {
+  const list = Array.isArray(courses) ? courses : [];
+  const counts = new Map();
+  let sampleRegCode = '';
+
+  for (const c of list) {
+    const meta = parseCourseMeta(c);
+    const upperCode = meta.courseCode.toUpperCase();
+    const upperTitle = meta.title.toUpperCase();
+    if (upperCode.includes('PKKMB') || upperTitle.includes('PKKMB')) continue;
+
+    if (!sampleRegCode && /^\d{5}$/.test(String(c?.id_semester_registrasi || '').trim())) {
+      sampleRegCode = String(c.id_semester_registrasi).trim();
+    }
+
+    const kelas = String(c?.id_kelas || meta.kelas || '').trim();
+    const sem = extractSemesterNumberFromClass(kelas);
+    if (sem) {
+      counts.set(sem, (counts.get(sem) || 0) + 1);
+    }
+  }
+
+  if (counts.size > 0) {
+    let bestSem = '';
+    let bestCount = -1;
+    for (const [sem, count] of counts.entries()) {
+      if (count > bestCount) {
+        bestCount = count;
+        bestSem = sem;
+      }
+    }
+    if (bestSem) return bestSem;
+  }
+
+  const nimMatch = String(studentNim || '').trim().match(/^(\d{2})/);
+  if (nimMatch && /^\d{5}$/.test(sampleRegCode)) {
+    const entryYear = 2000 + parseInt(nimMatch[1], 10);
+    const regYear = parseInt(sampleRegCode.slice(0, 4), 10);
+    const regTerm = sampleRegCode.slice(4);
+    const est = (regYear - entryYear) * 2 + (regTerm === '2' ? 2 : 1);
+    if (Number.isFinite(est) && est >= 1 && est <= 14) {
+      return String(est);
+    }
+  }
+  return '';
+}
+
+// Peta kode prodi PDDIKTI resmi Universitas Pamulang (fallback bila /api/program-studi terbatas role)
+export const UNPAM_PRODI_BY_CODE = {
+  '86206': 'Pendidikan Guru Sekolah Dasar',
+  '55201': 'Teknik Informatika',
+  '57201': 'Sistem Informasi',
+  '61201': 'Manajemen',
+  '62201': 'Akuntansi',
+  '74201': 'Ilmu Hukum',
+  '20201': 'Teknik Elektro',
+  '21201': 'Teknik Mesin',
+  '24201': 'Teknik Kimia',
+  '26201': 'Teknik Industri',
+  '44201': 'Matematika',
+  '79201': 'Sastra Indonesia',
+  '79202': 'Sastra Inggris',
+  '87203': 'Pendidikan Ekonomi',
+  '87205': 'Pendidikan Pancasila dan Kewarganegaraan',
+  '70201': 'Ilmu Komunikasi',
+  '61401': 'Administrasi Perkantoran (D3)',
+  '62302': 'Akuntansi Perpajakan (D4)',
+  '61101': 'Magister Manajemen (S2)',
+  '62101': 'Magister Akuntansi (S2)',
+  '74101': 'Magister Hukum (S2)',
+  '55101': 'Magister Teknik Informatika (S2)'
+};
+
+const UNPAM_CLASS_PREFIX_TO_PRODI = {
+  GSD: 'Pendidikan Guru Sekolah Dasar',
+  TPL: 'Teknik Informatika',
+  SIF: 'Sistem Informasi',
+  SMJ: 'Manajemen',
+  SAK: 'Akuntansi',
+  HUK: 'Ilmu Hukum'
+};
+
+function extractCourseProdiCode(course) {
+  const direct = String(course?.id_prodi || '').trim();
+  if (direct) return direct;
+  const shortMatch = String(course?.shortname || '').trim().match(/^(\d{5})-/);
+  return shortMatch ? shortMatch[1] : '';
+}
+
+/**
+ * Resolusi nama Program Studi dari live `/api/program-studi`, peta PDDIKTI resmi UNPAM, lalu kode kelas.
+ */
+export function resolveProdiName(idProdi, apiProdiList = [], courseKelas = '') {
+  const cleanCode = String(idProdi || '').trim();
+  const list = Array.isArray(apiProdiList) ? apiProdiList : [];
+
+  if (cleanCode && list.length > 0) {
+    const matched = list.find(p => {
+      const pid = String(p?.id_prodi || p?.kode_prodi || p?.kode || p?.id || '').trim();
+      return pid === cleanCode;
+    });
+    const apiName = String(matched?.nama_prodi || matched?.nama || matched?.name || '').trim();
+    if (apiName) return apiName;
+  }
+
+  if (cleanCode && UNPAM_PRODI_BY_CODE[cleanCode]) {
+    return UNPAM_PRODI_BY_CODE[cleanCode];
+  }
+
+  const classMatch = String(courseKelas || '').trim().toUpperCase().match(/^0?\d{1,2}([A-Z]{3})/);
+  if (classMatch && UNPAM_CLASS_PREFIX_TO_PRODI[classMatch[1]]) {
+    return UNPAM_CLASS_PREFIX_TO_PRODI[classMatch[1]];
+  }
+  return '';
+}
+
+/**
+ * Simpulkan Program Studi utama mahasiswa dari daftar mata kuliah aktif (mengecualikan PKKMB).
+ */
+export function inferStudentProdi(courses, apiProdiList = []) {
+  const list = Array.isArray(courses) ? courses : [];
+  const counts = new Map();
+
+  for (const c of list) {
+    const meta = parseCourseMeta(c);
+    const upperCode = meta.courseCode.toUpperCase();
+    const upperTitle = meta.title.toUpperCase();
+    if (upperCode.includes('PKKMB') || upperTitle.includes('PKKMB')) continue;
+
+    const idProdi = extractCourseProdiCode(c);
+    const kelas = String(c?.id_kelas || meta.kelas || '').trim();
+    const resolved = resolveProdiName(idProdi, apiProdiList, kelas);
+    if (resolved) {
+      counts.set(resolved, (counts.get(resolved) || 0) + 1);
+    }
+  }
+
+  let bestProdi = '';
+  let bestCount = -1;
+  for (const [name, count] of counts.entries()) {
+    if (count > bestCount) {
+      bestCount = count;
+      bestProdi = name;
+    }
+  }
+  return bestProdi;
+}
+
+/**
  * Konversi HTML CKEditor menjadi plain-text terstruktur tanpa ketergantungan DOM.
  */
 export function stripHtmlToText(html) {
@@ -181,7 +344,7 @@ function extractFileHrefFromHtml(html) {
 /**
  * Ekstrak daftar item ujian (UTS/UAS) dari satu response `/api/user-course/{courseCode}`.
  */
-export function extractExamItems(course, cData, courseLecturer = '', semesterLabel = '') {
+export function extractExamItems(course, cData, courseLecturer = '', semesterLabel = '', apiProdiList = []) {
   const meta = parseCourseMeta(course);
   const rawSections = Array.isArray(cData) ? cData : (cData?.data || []);
   const lecturer = String(courseLecturer || course?.nama_dosen || cData?.nama_dosen || '').trim();
@@ -225,13 +388,21 @@ export function extractExamItems(course, cData, courseLecturer = '', semesterLab
         sub?.completion === 'true'
       );
 
+      const resolvedKelas = meta.kelas || String(course?.id_kelas || '').trim();
+      const studentSemester = extractSemesterNumberFromClass(resolvedKelas);
+      const prodiId = extractCourseProdiCode(course);
+      const prodiName = resolveProdiName(prodiId, apiProdiList, resolvedKelas);
+
       items.push({
         id: subId || `${meta.courseCode}-${examType}-${items.length}`,
         examType,
         courseCode: meta.courseCode,
         courseTitle: meta.title,
         sks: meta.sks || (course?.sks ? String(course.sks) : ''),
-        kelas: meta.kelas || String(course?.id_kelas || '').trim(),
+        kelas: resolvedKelas,
+        studentSemester,
+        prodiId,
+        prodiName,
         semesterLabel: resolvedSemester,
         lecturer,
         sectionCode: String(section.kode_section || examType),

@@ -4617,6 +4617,138 @@ ${items}
     if (term === "2") return `GENAP ${year}/${year + 1}`;
     return `PENDEK ${year}/${year + 1}`;
   }
+  function extractSemesterNumberFromClass(kelas) {
+    const clean = String(kelas || "").trim().toUpperCase();
+    const match = clean.match(/^0?([1-9]\d?)[A-Z]{2,}/);
+    if (!match) return "";
+    const num = parseInt(match[1], 10);
+    if (!Number.isFinite(num) || num < 1 || num > 14) return "";
+    return String(num);
+  }
+  function inferStudentSemester(courses, studentNim = "") {
+    const list = Array.isArray(courses) ? courses : [];
+    const counts = /* @__PURE__ */ new Map();
+    let sampleRegCode = "";
+    for (const c of list) {
+      const meta = parseCourseMeta(c);
+      const upperCode = meta.courseCode.toUpperCase();
+      const upperTitle = meta.title.toUpperCase();
+      if (upperCode.includes("PKKMB") || upperTitle.includes("PKKMB")) continue;
+      if (!sampleRegCode && /^\d{5}$/.test(String(c?.id_semester_registrasi || "").trim())) {
+        sampleRegCode = String(c.id_semester_registrasi).trim();
+      }
+      const kelas = String(c?.id_kelas || meta.kelas || "").trim();
+      const sem = extractSemesterNumberFromClass(kelas);
+      if (sem) {
+        counts.set(sem, (counts.get(sem) || 0) + 1);
+      }
+    }
+    if (counts.size > 0) {
+      let bestSem = "";
+      let bestCount = -1;
+      for (const [sem, count] of counts.entries()) {
+        if (count > bestCount) {
+          bestCount = count;
+          bestSem = sem;
+        }
+      }
+      if (bestSem) return bestSem;
+    }
+    const nimMatch = String(studentNim || "").trim().match(/^(\d{2})/);
+    if (nimMatch && /^\d{5}$/.test(sampleRegCode)) {
+      const entryYear = 2e3 + parseInt(nimMatch[1], 10);
+      const regYear = parseInt(sampleRegCode.slice(0, 4), 10);
+      const regTerm = sampleRegCode.slice(4);
+      const est = (regYear - entryYear) * 2 + (regTerm === "2" ? 2 : 1);
+      if (Number.isFinite(est) && est >= 1 && est <= 14) {
+        return String(est);
+      }
+    }
+    return "";
+  }
+  var UNPAM_PRODI_BY_CODE = {
+    "86206": "Pendidikan Guru Sekolah Dasar",
+    "55201": "Teknik Informatika",
+    "57201": "Sistem Informasi",
+    "61201": "Manajemen",
+    "62201": "Akuntansi",
+    "74201": "Ilmu Hukum",
+    "20201": "Teknik Elektro",
+    "21201": "Teknik Mesin",
+    "24201": "Teknik Kimia",
+    "26201": "Teknik Industri",
+    "44201": "Matematika",
+    "79201": "Sastra Indonesia",
+    "79202": "Sastra Inggris",
+    "87203": "Pendidikan Ekonomi",
+    "87205": "Pendidikan Pancasila dan Kewarganegaraan",
+    "70201": "Ilmu Komunikasi",
+    "61401": "Administrasi Perkantoran (D3)",
+    "62302": "Akuntansi Perpajakan (D4)",
+    "61101": "Magister Manajemen (S2)",
+    "62101": "Magister Akuntansi (S2)",
+    "74101": "Magister Hukum (S2)",
+    "55101": "Magister Teknik Informatika (S2)"
+  };
+  var UNPAM_CLASS_PREFIX_TO_PRODI = {
+    GSD: "Pendidikan Guru Sekolah Dasar",
+    TPL: "Teknik Informatika",
+    SIF: "Sistem Informasi",
+    SMJ: "Manajemen",
+    SAK: "Akuntansi",
+    HUK: "Ilmu Hukum"
+  };
+  function extractCourseProdiCode(course) {
+    const direct = String(course?.id_prodi || "").trim();
+    if (direct) return direct;
+    const shortMatch = String(course?.shortname || "").trim().match(/^(\d{5})-/);
+    return shortMatch ? shortMatch[1] : "";
+  }
+  function resolveProdiName(idProdi, apiProdiList = [], courseKelas = "") {
+    const cleanCode = String(idProdi || "").trim();
+    const list = Array.isArray(apiProdiList) ? apiProdiList : [];
+    if (cleanCode && list.length > 0) {
+      const matched = list.find((p) => {
+        const pid = String(p?.id_prodi || p?.kode_prodi || p?.kode || p?.id || "").trim();
+        return pid === cleanCode;
+      });
+      const apiName = String(matched?.nama_prodi || matched?.nama || matched?.name || "").trim();
+      if (apiName) return apiName;
+    }
+    if (cleanCode && UNPAM_PRODI_BY_CODE[cleanCode]) {
+      return UNPAM_PRODI_BY_CODE[cleanCode];
+    }
+    const classMatch = String(courseKelas || "").trim().toUpperCase().match(/^0?\d{1,2}([A-Z]{3})/);
+    if (classMatch && UNPAM_CLASS_PREFIX_TO_PRODI[classMatch[1]]) {
+      return UNPAM_CLASS_PREFIX_TO_PRODI[classMatch[1]];
+    }
+    return "";
+  }
+  function inferStudentProdi(courses, apiProdiList = []) {
+    const list = Array.isArray(courses) ? courses : [];
+    const counts = /* @__PURE__ */ new Map();
+    for (const c of list) {
+      const meta = parseCourseMeta(c);
+      const upperCode = meta.courseCode.toUpperCase();
+      const upperTitle = meta.title.toUpperCase();
+      if (upperCode.includes("PKKMB") || upperTitle.includes("PKKMB")) continue;
+      const idProdi = extractCourseProdiCode(c);
+      const kelas = String(c?.id_kelas || meta.kelas || "").trim();
+      const resolved = resolveProdiName(idProdi, apiProdiList, kelas);
+      if (resolved) {
+        counts.set(resolved, (counts.get(resolved) || 0) + 1);
+      }
+    }
+    let bestProdi = "";
+    let bestCount = -1;
+    for (const [name, count] of counts.entries()) {
+      if (count > bestCount) {
+        bestCount = count;
+        bestProdi = name;
+      }
+    }
+    return bestProdi;
+  }
   function stripHtmlToText(html) {
     if (!html) return "";
     return String(html).replace(/<\s*br\s*\/?>/gi, "\n").replace(/<\/\s*(p|div|li|tr|h[1-6])\s*>/gi, "\n").replace(/<\s*li[^>]*>/gi, "- ").replace(/<[^>]+>/g, "").replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/&quot;/gi, '"').replace(/&#39;/gi, "'").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
@@ -4701,7 +4833,7 @@ ${items}
     if (/^https?:\/\//i.test(href)) return href;
     return `https://mentari.unpam.ac.id${href.startsWith("/") ? "" : "/"}${href}`;
   }
-  function extractExamItems(course, cData, courseLecturer = "", semesterLabel = "") {
+  function extractExamItems(course, cData, courseLecturer = "", semesterLabel = "", apiProdiList = []) {
     const meta = parseCourseMeta(course);
     const rawSections = Array.isArray(cData) ? cData : cData?.data || [];
     const lecturer = String(courseLecturer || course?.nama_dosen || cData?.nama_dosen || "").trim();
@@ -4734,13 +4866,20 @@ ${items}
         const isCompleted = Boolean(
           sub?.completion === true || sub?.completion === 1 || sub?.completion === "1" || sub?.completion === "true"
         );
+        const resolvedKelas = meta.kelas || String(course?.id_kelas || "").trim();
+        const studentSemester = extractSemesterNumberFromClass(resolvedKelas);
+        const prodiId = extractCourseProdiCode(course);
+        const prodiName = resolveProdiName(prodiId, apiProdiList, resolvedKelas);
         items.push({
           id: subId || `${meta.courseCode}-${examType}-${items.length}`,
           examType,
           courseCode: meta.courseCode,
           courseTitle: meta.title,
           sks: meta.sks || (course?.sks ? String(course.sks) : ""),
-          kelas: meta.kelas || String(course?.id_kelas || "").trim(),
+          kelas: resolvedKelas,
+          studentSemester,
+          prodiId,
+          prodiName,
           semesterLabel: resolvedSemester,
           lecturer,
           sectionCode: String(section.kode_section || examType),
@@ -5028,12 +5167,12 @@ ${items}
     const leftRows = variant === "plain" ? `
       <tr><td class="lbl">Nama Mahasiswa</td><td class="sep">:</td><td class="val">${nama}</td></tr>
       <tr><td class="lbl">Nomor Induk Mahasiswa</td><td class="sep">:</td><td class="val">${nim}</td></tr>
-      <tr><td class="lbl">Semester</td><td class="sep">:</td><td class="val">${semester}</td></tr>
+      <tr><td class="lbl">Semester</td><td class="sep">:</td><td class="val val-semester">${semester}</td></tr>
       <tr><td class="lbl">Program Studi</td><td class="sep">:</td><td class="val val-prodi">${prodi}</td></tr>
     ` : `
       <tr><td class="lbl">Nama Mahasiswa</td><td class="sep">:</td><td class="val">${nama}</td></tr>
       <tr><td class="lbl">Nomor Induk Mahasiswa</td><td class="sep">:</td><td class="val">${nim}</td></tr>
-      <tr><td class="lbl">Semester / Kelas</td><td class="sep">:</td><td class="val">${semesterKelas}</td></tr>
+      <tr><td class="lbl">Semester / Kelas</td><td class="sep">:</td><td class="val val-semester-kelas">${semesterKelas}</td></tr>
       <tr><td class="lbl">Program Studi</td><td class="sep">:</td><td class="val val-prodi">${prodi}</td></tr>
     `;
     const rightRows = variant === "plain" ? `
@@ -5045,16 +5184,17 @@ ${items}
       <tr><td class="lbl">Mata Kuliah</td><td class="sep">:</td><td class="val">${matkul}</td></tr>
       <tr><td class="lbl">Nama Dosen</td><td class="sep">:</td><td class="val">${dosen}</td></tr>
       <tr><td class="lbl">Nilai</td><td class="sep">:</td><td class="val"></td></tr>
-      <tr><td class="lbl">&nbsp;</td><td class="sep"></td><td class="val"></td></tr>
     `;
-    return `
+    const addrLine1 = variant === "plain" ? "Jl. Surya Kencana No.1 Pamulang Barat, Pamulang, Tangerang Selatan, Banten kode Pos 15417" : "Jln. Surya Kencana No.1 Pamulang Barat, Pamulang, Tangerang Selatan - Banten, Kode Pos 15417";
+    const addrLine2 = variant === "plain" ? "Telp 021-7412566 Fax. 021-7412566" : "Telp/Fax. (021) 741 2566, Website: www.unpam.ac.id";
+    const headerInner = `
     <header class="kop">
       <img class="kop-logo" src="${UNPAM_LOGO_DATA_URI}" alt="Logo Universitas Pamulang" />
       <div class="kop-text">
         <div class="kop-yayasan">YAYASAN SASMITA JAYA</div>
         <div class="kop-univ">UNIVERSITAS PAMULANG</div>
-        <div class="kop-addr">Jln. Surya Kencana No.1 Pamulang Barat, Pamulang, Tangerang Selatan - Banten, Kode Pos 15417</div>
-        <div class="kop-addr">Telp/Fax. (021) 741 2566, Website: www.unpam.ac.id</div>
+        <div class="kop-addr">${addrLine1}</div>
+        <div class="kop-addr">${addrLine2}</div>
       </div>
     </header>
     <hr class="kop-divider" />
@@ -5074,6 +5214,7 @@ ${items}
     </section>
     <div class="sheet-title">LEMBAR JAWABAN</div>
   `;
+    return variant === "plain" ? headerInner : `<div class="kop-wrap">${headerInner}</div>`;
   }
   function renderRuledLines(count) {
     const rows = [];
@@ -5087,10 +5228,12 @@ ${items}
     const pages = [];
     for (let p = 1; p <= totalPages; p++) {
       const isFirst = p === 1;
-      const lineCount = isFirst ? 28 : 36;
+      const lineCount = isFirst ? 30 : 39;
       const bodyHtml = variant === "plain" ? '<div class="plain-area"></div>' : renderRuledLines(lineCount);
+      const variantClass = variant === "plain" ? "is-plain" : "is-lined";
+      const pageClass = isFirst ? "is-first" : "is-cont";
       pages.push(`
-      <article class="a4-sheet ${isFirst ? "is-first" : "is-cont"}">
+      <article class="a4-sheet ${variantClass} ${pageClass}">
         ${isFirst ? renderHeaderBlock(variant, data) : ""}
         ${bodyHtml}
       </article>
@@ -5105,6 +5248,7 @@ ${items}
     const variant = options.variant === "plain" ? "plain" : "lined";
     const pageCount = Math.min(4, Math.max(1, parseInt(options.pageCount, 10) || 2));
     const prodiVal = escapeHtml(options.prodi || "");
+    const semesterVal = escapeHtml(options.semesterLabel || "");
     const courseTitle = escapeHtml(options.courseTitle || "Mata Kuliah");
     const data = {
       studentName: options.studentName || "",
@@ -5121,12 +5265,12 @@ ${items}
   <meta charset="utf-8" />
   <title>Lembar Jawaban UNPAM - ${courseTitle}</title>
   <style>
-    @page { size: A4 portrait; margin: 10mm 12mm; }
+    @page { size: A4 portrait; margin: 0; }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
-      font-family: 'Times New Roman', Georgia, serif;
+      font-family: 'Trebuchet MS', 'Lucida Grande', Arial, sans-serif;
       background: #e2e8f0;
-      color: #0f172a;
+      color: #000000;
       padding: 68px 16px 32px;
     }
     .toolbar {
@@ -5167,7 +5311,10 @@ ${items}
       border-radius: 6px;
       padding: 6px 10px;
       font-size: 12px;
-      width: 200px;
+      width: 190px;
+    }
+    .tb-input-xs {
+      width: 68px;
     }
     .tb-select {
       background: #1e293b;
@@ -5202,135 +5349,259 @@ ${items}
     }
     .a4-sheet {
       width: 210mm;
-      min-height: 297mm;
+      height: 297mm;
+      overflow: hidden;
       background: #ffffff;
-      padding: 10mm 12mm;
+      color: #000000;
       box-shadow: 0 10px 30px rgba(15, 23, 42, 0.16);
       display: flex;
       flex-direction: column;
     }
-    .kop {
+
+    /* Kop Bergaris (Folio full-bleed lines + Trebuchet MS Bold) */
+    .a4-sheet.is-lined {
+      font-family: 'Trebuchet MS', 'Lucida Grande', Arial, sans-serif;
+      padding: 0 0 8mm 0;
+    }
+    .a4-sheet.is-lined.is-cont {
+      padding: 10mm 0;
+    }
+    .a4-sheet.is-lined .kop-wrap {
+      padding: 5mm 6mm 0 6mm;
+    }
+    .a4-sheet.is-lined .kop {
       display: flex;
       align-items: center;
-      gap: 14px;
-      padding-bottom: 6px;
+      gap: 12px;
+      padding-bottom: 4px;
     }
-    .kop-logo {
-      width: 62px;
-      height: 62px;
+    .a4-sheet.is-lined .kop-logo {
+      width: 15.8mm;
+      height: 15.8mm;
       object-fit: contain;
       flex-shrink: 0;
     }
-    .kop-text {
+    .a4-sheet.is-lined .kop-text {
       flex: 1;
       text-align: center;
-      padding-right: 40px;
+      padding-right: 16mm;
+      color: #000000;
     }
-    .kop-yayasan {
-      font-family: Arial, Helvetica, sans-serif;
-      font-size: 13pt;
+    .a4-sheet.is-lined .kop-yayasan {
+      font-size: 15.5pt;
       font-weight: 700;
-      letter-spacing: 0.4px;
+      line-height: 1.15;
     }
-    .kop-univ {
-      font-family: Arial, Helvetica, sans-serif;
-      font-size: 17pt;
-      font-weight: 800;
-      letter-spacing: 0.6px;
+    .a4-sheet.is-lined .kop-univ {
+      font-size: 21pt;
+      font-weight: 700;
+      line-height: 1.12;
       margin: 1px 0;
     }
-    .kop-addr {
-      font-family: Arial, Helvetica, sans-serif;
-      font-size: 8.5pt;
-      line-height: 1.3;
+    .a4-sheet.is-lined .kop-addr {
+      font-size: 9.5pt;
+      font-weight: 700;
+      line-height: 1.25;
     }
-    .kop-divider {
+    .a4-sheet.is-lined .kop-divider {
       border: none;
-      border-top: 2px solid #000000;
-      margin: 4px 0 8px;
+      border-top: 1.5pt solid #000000;
+      margin: 4px 0 7px;
     }
-    .meta-box {
-      border: 1.2px solid #000000;
-      padding: 6px 10px;
+    .a4-sheet.is-lined .meta-box {
+      border: 0.75pt solid #000000;
     }
-    .meta-table {
+    .a4-sheet.is-lined .meta-table {
       width: 100%;
       border-collapse: collapse;
     }
-    .meta-col {
+    .a4-sheet.is-lined .meta-col {
       width: 50%;
       vertical-align: top;
-      padding-right: 8px;
+      padding: 5px 8px;
     }
-    .inner-table {
+    .a4-sheet.is-lined .meta-col:first-child {
+      width: 51%;
+      border-right: 0.75pt solid #000000;
+    }
+    .a4-sheet.is-lined .inner-table {
       width: 100%;
       border-collapse: collapse;
-      font-family: Arial, Helvetica, sans-serif;
+      font-family: 'Trebuchet MS', 'Lucida Grande', Arial, sans-serif;
       font-size: 9.5pt;
+      font-weight: 700;
     }
-    .inner-table td {
-      padding: 3px 2px;
+    .a4-sheet.is-lined .inner-table td {
+      padding: 2.5px 2px;
       vertical-align: top;
     }
-    .inner-table td.lbl {
-      width: 148px;
-      font-weight: 600;
+    .a4-sheet.is-lined .inner-table td.lbl {
+      width: 145px;
+      font-weight: 700;
       white-space: nowrap;
     }
-    .inner-table td.sep {
+    .a4-sheet.is-lined .meta-col:last-child .inner-table td.lbl {
+      width: 82px;
+    }
+    .a4-sheet.is-lined .inner-table td.sep {
       width: 10px;
       text-align: center;
-    }
-    .inner-table td.val {
-      border-bottom: 1px dotted #475569;
-      min-height: 16px;
-      font-weight: 600;
-    }
-    .sheet-title {
-      text-align: center;
-      font-family: Arial, Helvetica, sans-serif;
-      font-size: 12pt;
       font-weight: 700;
-      letter-spacing: 0.8px;
+    }
+    .a4-sheet.is-lined .inner-table td.val {
+      border-bottom: 1.2px dotted #000000;
+      min-height: 15px;
+      font-weight: 700;
+    }
+    .a4-sheet.is-lined .sheet-title {
+      text-align: center;
+      font-family: 'Trebuchet MS', 'Lucida Grande', Arial, sans-serif;
+      font-size: 15.5pt;
+      font-weight: 700;
+      letter-spacing: 0.5px;
       margin: 10px 0 8px;
     }
     .ruled-area {
       flex: 1;
-      border-top: 1px solid #334155;
-      border-left: 1px solid #334155;
-      border-right: 1px solid #334155;
+      width: 100%;
+      border-top: 0.75pt solid #000000;
+      border-left: none;
+      border-right: none;
       display: flex;
       flex-direction: column;
     }
     .ruled-row {
       flex: 1;
-      min-height: 7.4mm;
-      border-bottom: 1px solid #64748b;
+      min-height: 6.4mm;
+      border-bottom: 0.75pt solid #000000;
       display: flex;
     }
     .ruled-margin {
-      width: 14mm;
-      border-right: 1px solid #475569;
+      width: 11.5mm;
+      border-right: 0.75pt solid #000000;
+      border-left: none;
       flex-shrink: 0;
     }
     .ruled-body {
       flex: 1;
     }
+
+    /* Kop Polos (Times New Roman kop + Calibri meta + Arial Bold LEMBAR JAWABAN) */
+    .a4-sheet.is-plain {
+      padding: 11mm 13mm;
+    }
+    .a4-sheet.is-plain .kop {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding-bottom: 3px;
+    }
+    .a4-sheet.is-plain .kop-logo {
+      width: 22mm;
+      height: 22mm;
+      object-fit: contain;
+      flex-shrink: 0;
+      margin-left: 10mm;
+    }
+    .a4-sheet.is-plain .kop-text {
+      flex: 1;
+      text-align: center;
+      font-family: 'Times New Roman', Times, serif;
+      color: #000000;
+    }
+    .a4-sheet.is-plain .kop-yayasan {
+      font-size: 14pt;
+      font-weight: 700;
+      line-height: 1.15;
+    }
+    .a4-sheet.is-plain .kop-univ {
+      font-size: 16pt;
+      font-weight: 700;
+      line-height: 1.15;
+    }
+    .a4-sheet.is-plain .kop-addr {
+      font-size: 10.5pt;
+      font-weight: 400;
+      line-height: 1.25;
+    }
+    .a4-sheet.is-plain .kop-divider {
+      border: none;
+      border-top: 0.75pt solid #000000;
+      margin: 4px 0 6px;
+    }
+    .a4-sheet.is-plain .meta-box {
+      border: 0.75pt solid #000000;
+    }
+    .a4-sheet.is-plain .meta-table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+    .a4-sheet.is-plain .meta-col {
+      width: 50%;
+      vertical-align: top;
+      padding: 4px 7px;
+    }
+    .a4-sheet.is-plain .meta-col:first-child {
+      width: 51%;
+      border-right: 0.75pt solid #000000;
+    }
+    .a4-sheet.is-plain .inner-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-family: Calibri, 'Segoe UI', Arial, sans-serif;
+      font-size: 10pt;
+      font-weight: 400;
+    }
+    .a4-sheet.is-plain .meta-col:last-child .inner-table {
+      font-size: 10.5pt;
+    }
+    .a4-sheet.is-plain .inner-table td {
+      padding: 2px 2px;
+      vertical-align: top;
+    }
+    .a4-sheet.is-plain .inner-table td.lbl {
+      width: 144px;
+      font-weight: 400;
+      white-space: nowrap;
+    }
+    .a4-sheet.is-plain .meta-col:last-child .inner-table td.lbl {
+      width: 82px;
+    }
+    .a4-sheet.is-plain .inner-table td.sep {
+      width: 10px;
+      text-align: center;
+    }
+    .a4-sheet.is-plain .inner-table td.val {
+      border-bottom: none;
+      min-height: 15px;
+      font-weight: 400;
+    }
+    .a4-sheet.is-plain .sheet-title {
+      text-align: center;
+      font-family: Arial, Helvetica, sans-serif;
+      font-size: 11pt;
+      font-weight: 700;
+      margin: 3px 0 3px;
+    }
     .plain-area {
       flex: 1;
-      border-top: 1.2px solid #000000;
+      border-top: 0.75pt solid #000000;
     }
+
     @media print {
       body { background: #ffffff; padding: 0; }
       .no-print { display: none !important; }
       .sheets-root { gap: 0; }
       .a4-sheet {
-        width: auto;
-        min-height: 277mm;
-        padding: 0;
+        width: 210mm;
+        height: 297mm;
+        overflow: hidden;
         box-shadow: none;
         page-break-after: always;
       }
+      .a4-sheet.is-lined { padding: 0 0 8mm 0; }
+      .a4-sheet.is-lined.is-cont { padding: 10mm 0; }
+      .a4-sheet.is-plain { padding: 11mm 13mm; }
       .a4-sheet:last-child { page-break-after: auto; }
     }
   </style>
@@ -5339,6 +5610,8 @@ ${items}
   <div class="toolbar no-print">
     <div class="tb-left">
       <span class="tb-title">Lembar Jawaban UNPAM</span>
+      <span class="tb-label">Semester:</span>
+      <input id="ctrl-semester" class="tb-input tb-input-xs" type="text" placeholder="cth: 4" value="${semesterVal}" />
       <span class="tb-label">Prodi:</span>
       <input id="ctrl-prodi" class="tb-input" type="text" placeholder="Isi Program Studi (opsional)" value="${prodiVal}" />
     </div>
@@ -5369,11 +5642,19 @@ ${items}
       var root = document.getElementById('sheets-root');
       var selVariant = document.getElementById('ctrl-variant');
       var selPages = document.getElementById('ctrl-pages');
+      var inpSemester = document.getElementById('ctrl-semester');
       var inpProdi = document.getElementById('ctrl-prodi');
       var btnPrint = document.getElementById('btn-print');
 
       function esc(v) {
         return String(v || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+      }
+
+      function syncSemesterDom(val) {
+        state.data.semesterLabel = val;
+        var sk = [val, state.data.kelas].filter(Boolean).join(' / ');
+        document.querySelectorAll('.val-semester').forEach(function (el) { el.textContent = val; });
+        document.querySelectorAll('.val-semester-kelas').forEach(function (el) { el.textContent = sk; });
       }
 
       function rebuild() {
@@ -5383,11 +5664,11 @@ ${items}
         var left = v === 'plain'
           ? '<tr><td class="lbl">Nama Mahasiswa</td><td class="sep">:</td><td class="val">' + esc(d.studentName) + '</td></tr>' +
             '<tr><td class="lbl">Nomor Induk Mahasiswa</td><td class="sep">:</td><td class="val">' + esc(d.studentNim) + '</td></tr>' +
-            '<tr><td class="lbl">Semester</td><td class="sep">:</td><td class="val">' + esc(d.semesterLabel) + '</td></tr>' +
+            '<tr><td class="lbl">Semester</td><td class="sep">:</td><td class="val val-semester">' + esc(d.semesterLabel) + '</td></tr>' +
             '<tr><td class="lbl">Program Studi</td><td class="sep">:</td><td class="val val-prodi">' + esc(d.prodi) + '</td></tr>'
           : '<tr><td class="lbl">Nama Mahasiswa</td><td class="sep">:</td><td class="val">' + esc(d.studentName) + '</td></tr>' +
             '<tr><td class="lbl">Nomor Induk Mahasiswa</td><td class="sep">:</td><td class="val">' + esc(d.studentNim) + '</td></tr>' +
-            '<tr><td class="lbl">Semester / Kelas</td><td class="sep">:</td><td class="val">' + esc(sk) + '</td></tr>' +
+            '<tr><td class="lbl">Semester / Kelas</td><td class="sep">:</td><td class="val val-semester-kelas">' + esc(sk) + '</td></tr>' +
             '<tr><td class="lbl">Program Studi</td><td class="sep">:</td><td class="val val-prodi">' + esc(d.prodi) + '</td></tr>';
         var right = v === 'plain'
           ? '<tr><td class="lbl">Mata Kuliah</td><td class="sep">:</td><td class="val">' + esc(d.courseTitle) + '</td></tr>' +
@@ -5396,27 +5677,37 @@ ${items}
             '<tr><td class="lbl">Nilai</td><td class="sep">:</td><td class="val"></td></tr>'
           : '<tr><td class="lbl">Mata Kuliah</td><td class="sep">:</td><td class="val">' + esc(d.courseTitle) + '</td></tr>' +
             '<tr><td class="lbl">Nama Dosen</td><td class="sep">:</td><td class="val">' + esc(d.lecturer) + '</td></tr>' +
-            '<tr><td class="lbl">Nilai</td><td class="sep">:</td><td class="val"></td></tr>' +
-            '<tr><td class="lbl">&nbsp;</td><td class="sep"></td><td class="val"></td></tr>';
+            '<tr><td class="lbl">Nilai</td><td class="sep">:</td><td class="val"></td></tr>';
 
-        var kop = '<header class="kop">' +
+        var a1 = v === 'plain'
+          ? 'Jl. Surya Kencana No.1 Pamulang Barat, Pamulang, Tangerang Selatan, Banten kode Pos 15417'
+          : 'Jln. Surya Kencana No.1 Pamulang Barat, Pamulang, Tangerang Selatan - Banten, Kode Pos 15417';
+        var a2 = v === 'plain'
+          ? 'Telp 021-7412566 Fax. 021-7412566'
+          : 'Telp/Fax. (021) 741 2566, Website: www.unpam.ac.id';
+
+        var inner = '<header class="kop">' +
           '<img class="kop-logo" src="' + ${safeJsonForScript(UNPAM_LOGO_DATA_URI)} + '" alt="Logo Universitas Pamulang" />' +
           '<div class="kop-text">' +
             '<div class="kop-yayasan">YAYASAN SASMITA JAYA</div>' +
             '<div class="kop-univ">UNIVERSITAS PAMULANG</div>' +
-            '<div class="kop-addr">Jln. Surya Kencana No.1 Pamulang Barat, Pamulang, Tangerang Selatan - Banten, Kode Pos 15417</div>' +
-            '<div class="kop-addr">Telp/Fax. (021) 741 2566, Website: www.unpam.ac.id</div>' +
+            '<div class="kop-addr">' + a1 + '</div>' +
+            '<div class="kop-addr">' + a2 + '</div>' +
           '</div></header><hr class="kop-divider" />' +
           '<section class="meta-box"><table class="meta-table"><tbody><tr>' +
           '<td class="meta-col"><table class="inner-table">' + left + '</table></td>' +
           '<td class="meta-col"><table class="inner-table">' + right + '</table></td>' +
           '</tr></tbody></table></section><div class="sheet-title">LEMBAR JAWABAN</div>';
 
+        var kop = v === 'plain' ? inner : '<div class="kop-wrap">' + inner + '</div>';
+        var vClass = v === 'plain' ? 'is-plain' : 'is-lined';
+
         var html = '';
         for (var p = 1; p <= state.pageCount; p++) {
+          var isFirst = p === 1;
           var lines = '';
           if (v === 'lined') {
-            var count = p === 1 ? 28 : 36;
+            var count = isFirst ? 30 : 39;
             for (var i = 0; i < count; i++) {
               lines += '<div class="ruled-row"><span class="ruled-margin"></span><span class="ruled-body"></span></div>';
             }
@@ -5424,7 +5715,7 @@ ${items}
           } else {
             lines = '<div class="plain-area"></div>';
           }
-          html += '<article class="a4-sheet">' + (p === 1 ? kop : '') + lines + '</article>';
+          html += '<article class="a4-sheet ' + vClass + ' ' + (isFirst ? 'is-first' : 'is-cont') + '">' + (isFirst ? kop : '') + lines + '</article>';
         }
         root.innerHTML = html;
       }
@@ -5437,6 +5728,9 @@ ${items}
       selPages.addEventListener('change', function () {
         state.pageCount = Math.min(4, Math.max(1, parseInt(selPages.value, 10) || 2));
         rebuild();
+      });
+      inpSemester.addEventListener('input', function () {
+        syncSemesterDom(inpSemester.value);
       });
       inpProdi.addEventListener('input', function () {
         state.data.prodi = inpProdi.value;
@@ -5467,11 +5761,13 @@ ${items}
         root.dataset.bound = "1";
         const selVariant = doc.getElementById("ctrl-variant");
         const selPages = doc.getElementById("ctrl-pages");
+        const inpSemester = doc.getElementById("ctrl-semester");
         const inpProdi = doc.getElementById("ctrl-prodi");
         const btnPrint = doc.getElementById("btn-print");
         const state = {
           variant: options.variant === "plain" ? "plain" : "lined",
           pageCount: Math.min(4, Math.max(1, parseInt(options.pageCount, 10) || 2)),
+          semesterLabel: options.semesterLabel || "",
           prodi: options.prodi || ""
         };
         const refresh = () => {
@@ -5479,6 +5775,7 @@ ${items}
             ...options,
             variant: state.variant,
             pageCount: state.pageCount,
+            semesterLabel: state.semesterLabel,
             prodi: state.prodi
           });
           const match = nextHtml.match(/<main[^>]*>([\s\S]*?)<\/main>/i);
@@ -5491,6 +5788,16 @@ ${items}
         selPages?.addEventListener("change", () => {
           state.pageCount = Math.min(4, Math.max(1, parseInt(selPages.value, 10) || 2));
           refresh();
+        });
+        inpSemester?.addEventListener("input", () => {
+          state.semesterLabel = inpSemester.value;
+          const sk = [inpSemester.value, options.kelas || ""].filter(Boolean).join(" / ");
+          doc.querySelectorAll(".val-semester").forEach((el) => {
+            el.textContent = inpSemester.value;
+          });
+          doc.querySelectorAll(".val-semester-kelas").forEach((el) => {
+            el.textContent = sk;
+          });
         });
         inpProdi?.addEventListener("input", () => {
           state.prodi = inpProdi.value;
@@ -5544,6 +5851,8 @@ ${items}
       this._studentName = "";
       this._studentNim = "";
       this._studentProdi = "";
+      this._detectedProdi = "";
+      this._prodiDirectory = [];
       this._activeSemesterName = "";
       this.examItems = [];
       this.examFilter = "all";
@@ -5587,6 +5896,8 @@ ${items}
         this.examItems = [];
         this.expandedExamIds.clear();
         this._activeSemesterName = "";
+        this._detectedProdi = "";
+        this._prodiDirectory = [];
         this.courseDetails = {};
         this.hasSyncedCourseDetails = false;
         this.students = [];
@@ -8211,9 +8522,9 @@ ${items}
             <div class="settings-item">
               <div class="settings-info">
                 <h4>Program Studi (Kop Lembar Jawaban)</h4>
-                <p>Disimpan otomatis ke kop cetak Lembar Jawaban Kosong UNPAM (UTS/UAS).</p>
+                <p>Terdeteksi otomatis dari akun Mentari (isi di sini jika ingin mengubah format teksnya).</p>
               </div>
-              <input type="text" id="input-student-prodi" class="text-field-sm" placeholder="Contoh: S1 PGSD">
+              <input type="text" id="input-student-prodi" class="text-field-sm" placeholder="Otomatis dari Mentari">
             </div>
 
             <div class="settings-item">
@@ -8227,7 +8538,7 @@ ${items}
             <div class="settings-item">
               <div class="settings-info">
                 <h4>Pembaruan Ekstensi</h4>
-                <p id="installed-version-label">Versi terpasang: v2.2.0</p>
+                <p id="installed-version-label">Versi terpasang: v2.2.1</p>
               </div>
               <button class="btn-config" id="btn-check-update" type="button">Periksa Pembaruan</button>
             </div>
@@ -8425,6 +8736,9 @@ ${items}
       }
       const inpStudentProdi = this.shadow.getElementById("input-student-prodi");
       if (inpStudentProdi) {
+        if (this._detectedProdi) {
+          inpStudentProdi.placeholder = `Otomatis: ${this._detectedProdi}`;
+        }
         Storage.get("mentari_student_prodi").then(({ mentari_student_prodi }) => {
           const val = String(mentari_student_prodi || "").trim();
           this._studentProdi = val;
@@ -8437,7 +8751,7 @@ ${items}
       }
       const installedLabel = this.shadow.getElementById("installed-version-label");
       if (installedLabel) {
-        let ver = "2.2.0";
+        let ver = "2.2.1";
         try {
           if (Storage.isContextValid() && chrome.runtime?.getManifest) {
             ver = chrome.runtime.getManifest().version || ver;
@@ -8655,6 +8969,7 @@ ${items}
         const cachedEvals = userCache?.evaluations || [];
         const cachedExams = Array.isArray(userCache?.examItems) ? userCache.examItems : [];
         this._activeSemesterName = String(userCache?.activeSemesterName || this._activeSemesterName || "");
+        this._detectedProdi = String(userCache?.detectedProdi || this._detectedProdi || "");
         this.courseDetails = userCache?.courseDetails && typeof userCache.courseDetails === "object" ? userCache.courseDetails : {};
         this.hasSyncedCourseDetails = Object.keys(this.courseDetails).length > 0;
         this.students = Array.isArray(userCache?.students) ? userCache.students : [];
@@ -8662,7 +8977,14 @@ ${items}
         this._lastSyncedAt = userCache?.lastSyncedAt || userCache?.updatedAt || null;
         if (cachedCourses.length > 0) {
           this.courses = cachedCourses;
+          if (!this._detectedProdi) {
+            this._detectedProdi = inferStudentProdi(cachedCourses, this._prodiDirectory);
+          }
           this._renderCourses(cachedCourses);
+        }
+        const inpProdiEl = this.shadow?.getElementById("input-student-prodi");
+        if (inpProdiEl && this._detectedProdi) {
+          inpProdiEl.placeholder = `Otomatis: ${this._detectedProdi}`;
         }
         this._renderStudents(this.students);
         if (cachedForums.length > 0 || Object.keys(this.courseForumsMeta).length > 0 || cachedCourses.length > 0) {
@@ -8933,14 +9255,17 @@ ${items}
           const examId = btn.getAttribute("data-exam-id");
           const targetItem = allExams.find((x) => x.id === examId);
           if (!targetItem) return;
+          const inferredSem = inferStudentSemester(this.courses, this._studentNim);
+          const studentSem = targetItem.studentSemester || extractSemesterNumberFromClass(targetItem.kelas) || inferredSem || "";
+          const resolvedProdi = this._studentProdi || targetItem.prodiName || resolveProdiName(targetItem.prodiId, this._prodiDirectory, targetItem.kelas) || this._detectedProdi || "";
           const result = openAnswerSheetPrintWindow({
             variant: id === "plain" ? "plain" : "lined",
             pageCount: 2,
             studentName: this._studentName,
             studentNim: this._studentNim,
-            semesterLabel: targetItem.semesterLabel || this._activeSemesterName,
+            semesterLabel: studentSem,
             kelas: targetItem.kelas,
-            prodi: this._studentProdi,
+            prodi: resolvedProdi,
             courseTitle: targetItem.courseTitle,
             lecturer: targetItem.lecturer
           });
@@ -13678,9 +14003,10 @@ ${rawText}`;
           }
           const rawToken = await UnpamAuth.getAuthToken();
           await this._resolveStudentIdentity(rawToken);
-          const [res, semRes] = await Promise.all([
+          const [res, semRes, prodiRes] = await Promise.all([
             fetch("https://mentari.unpam.ac.id/api/user-course?page=1&limit=50", options),
-            fetch("https://mentari.unpam.ac.id/api/semester?page=1&limit=20", options).catch(() => null)
+            fetch("https://mentari.unpam.ac.id/api/semester?page=1&limit=20", options).catch(() => null),
+            fetch("https://mentari.unpam.ac.id/api/program-studi?page=1&limit=200", options).catch(() => null)
           ]);
           if (semRes && semRes.ok) {
             try {
@@ -13689,6 +14015,16 @@ ${rawText}`;
               const activeSem = semList.find((s) => s?.active) || semList[0];
               if (activeSem?.nama_semester) {
                 this._activeSemesterName = String(activeSem.nama_semester).trim();
+              }
+            } catch {
+            }
+          }
+          if (prodiRes && prodiRes.ok) {
+            try {
+              const prodiJson = await prodiRes.json();
+              const prodiList = Array.isArray(prodiJson?.data) ? prodiJson.data : Array.isArray(prodiJson) ? prodiJson : [];
+              if (prodiList.length > 0) {
+                this._prodiDirectory = prodiList;
               }
             } catch {
             }
@@ -13716,6 +14052,11 @@ ${rawText}`;
           const resData = await res.json();
           const list = Array.isArray(resData) ? resData : resData.data || [];
           this.courses = list;
+          this._detectedProdi = inferStudentProdi(list, this._prodiDirectory);
+          const inpProdiSync = this.shadow?.getElementById("input-student-prodi");
+          if (inpProdiSync && this._detectedProdi) {
+            inpProdiSync.placeholder = `Otomatis: ${this._detectedProdi}`;
+          }
           if (list.length === 0) {
             this.hasSyncedCourseDetails = true;
             this.courseDetails = {};
@@ -13967,7 +14308,7 @@ ${rawText}`;
                 };
                 forumItems.push(...courseForumItems);
                 const semLabel = this._activeSemesterName || formatSemesterCode(c?.id_semester_registrasi);
-                const courseExams = extractExamItems(c, cData, courseLecturer, semLabel);
+                const courseExams = extractExamItems(c, cData, courseLecturer, semLabel, this._prodiDirectory);
                 if (courseExams.length > 0) {
                   const enrichedExams = await Promise.all(courseExams.map(async (ex) => {
                     let nextEx = { ...ex, lecturer: ex.lecturer || courseLecturer || "" };
@@ -14029,6 +14370,7 @@ ${rawText}`;
               evaluations: evalItems,
               examItems: this.examItems,
               activeSemesterName: this._activeSemesterName,
+              detectedProdi: this._detectedProdi,
               courseDetails: this.courseDetails,
               students: this.students,
               courseForumsMeta: this.courseForumsMeta,

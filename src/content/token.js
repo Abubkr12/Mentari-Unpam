@@ -21,7 +21,11 @@ import {
   extractExamItems,
   mergeAssignmentStatus,
   detectActiveExamPeriod,
-  formatSemesterCode
+  formatSemesterCode,
+  extractSemesterNumberFromClass,
+  inferStudentSemester,
+  resolveProdiName,
+  inferStudentProdi
 } from '../utils/exam-parser.js';
 import { openAnswerSheetPrintWindow } from '../utils/answer-sheet-generator.js';
 import {
@@ -71,6 +75,8 @@ class MentariDashboard {
     this._studentName = '';
     this._studentNim = '';
     this._studentProdi = '';
+    this._detectedProdi = '';
+    this._prodiDirectory = [];
     this._activeSemesterName = '';
     this.examItems = [];
     this.examFilter = 'all';
@@ -125,6 +131,8 @@ class MentariDashboard {
       this.examItems = [];
       this.expandedExamIds.clear();
       this._activeSemesterName = '';
+      this._detectedProdi = '';
+      this._prodiDirectory = [];
       this.courseDetails = {};
       this.hasSyncedCourseDetails = false;
       this.students = [];
@@ -2760,9 +2768,9 @@ class MentariDashboard {
             <div class="settings-item">
               <div class="settings-info">
                 <h4>Program Studi (Kop Lembar Jawaban)</h4>
-                <p>Disimpan otomatis ke kop cetak Lembar Jawaban Kosong UNPAM (UTS/UAS).</p>
+                <p>Terdeteksi otomatis dari akun Mentari (isi di sini jika ingin mengubah format teksnya).</p>
               </div>
-              <input type="text" id="input-student-prodi" class="text-field-sm" placeholder="Contoh: S1 PGSD">
+              <input type="text" id="input-student-prodi" class="text-field-sm" placeholder="Otomatis dari Mentari">
             </div>
 
             <div class="settings-item">
@@ -2776,7 +2784,7 @@ class MentariDashboard {
             <div class="settings-item">
               <div class="settings-info">
                 <h4>Pembaruan Ekstensi</h4>
-                <p id="installed-version-label">Versi terpasang: v2.2.0</p>
+                <p id="installed-version-label">Versi terpasang: v2.2.1</p>
               </div>
               <button class="btn-config" id="btn-check-update" type="button">Periksa Pembaruan</button>
             </div>
@@ -2994,6 +3002,9 @@ class MentariDashboard {
 
     const inpStudentProdi = this.shadow.getElementById('input-student-prodi');
     if (inpStudentProdi) {
+      if (this._detectedProdi) {
+        inpStudentProdi.placeholder = `Otomatis: ${this._detectedProdi}`;
+      }
       Storage.get('mentari_student_prodi').then(({ mentari_student_prodi }) => {
         const val = String(mentari_student_prodi || '').trim();
         this._studentProdi = val;
@@ -3007,7 +3018,7 @@ class MentariDashboard {
 
     const installedLabel = this.shadow.getElementById('installed-version-label');
     if (installedLabel) {
-      let ver = '2.2.0';
+      let ver = '2.2.1';
       try {
         if (Storage.isContextValid() && chrome.runtime?.getManifest) {
           ver = chrome.runtime.getManifest().version || ver;
@@ -3260,6 +3271,7 @@ class MentariDashboard {
       const cachedEvals = userCache?.evaluations || [];
       const cachedExams = Array.isArray(userCache?.examItems) ? userCache.examItems : [];
       this._activeSemesterName = String(userCache?.activeSemesterName || this._activeSemesterName || '');
+      this._detectedProdi = String(userCache?.detectedProdi || this._detectedProdi || '');
       this.courseDetails = (userCache?.courseDetails && typeof userCache.courseDetails === 'object') ? userCache.courseDetails : {};
       this.hasSyncedCourseDetails = Object.keys(this.courseDetails).length > 0;
       this.students = Array.isArray(userCache?.students) ? userCache.students : [];
@@ -3268,7 +3280,14 @@ class MentariDashboard {
 
       if (cachedCourses.length > 0) {
         this.courses = cachedCourses;
+        if (!this._detectedProdi) {
+          this._detectedProdi = inferStudentProdi(cachedCourses, this._prodiDirectory);
+        }
         this._renderCourses(cachedCourses);
+      }
+      const inpProdiEl = this.shadow?.getElementById('input-student-prodi');
+      if (inpProdiEl && this._detectedProdi) {
+        inpProdiEl.placeholder = `Otomatis: ${this._detectedProdi}`;
       }
       this._renderStudents(this.students);
       if (cachedForums.length > 0 || Object.keys(this.courseForumsMeta).length > 0 || cachedCourses.length > 0) {
@@ -3587,14 +3606,21 @@ class MentariDashboard {
         const examId = btn.getAttribute('data-exam-id');
         const targetItem = allExams.find(x => x.id === examId);
         if (!targetItem) return;
+        const inferredSem = inferStudentSemester(this.courses, this._studentNim);
+        const studentSem = targetItem.studentSemester || extractSemesterNumberFromClass(targetItem.kelas) || inferredSem || '';
+        const resolvedProdi = this._studentProdi
+          || targetItem.prodiName
+          || resolveProdiName(targetItem.prodiId, this._prodiDirectory, targetItem.kelas)
+          || this._detectedProdi
+          || '';
         const result = openAnswerSheetPrintWindow({
           variant: id === 'plain' ? 'plain' : 'lined',
           pageCount: 2,
           studentName: this._studentName,
           studentNim: this._studentNim,
-          semesterLabel: targetItem.semesterLabel || this._activeSemesterName,
+          semesterLabel: studentSem,
           kelas: targetItem.kelas,
-          prodi: this._studentProdi,
+          prodi: resolvedProdi,
           courseTitle: targetItem.courseTitle,
           lecturer: targetItem.lecturer
         });
@@ -8842,9 +8868,10 @@ class MentariDashboard {
         const rawToken = await UnpamAuth.getAuthToken();
         await this._resolveStudentIdentity(rawToken);
 
-        const [res, semRes] = await Promise.all([
+        const [res, semRes, prodiRes] = await Promise.all([
           fetch('https://mentari.unpam.ac.id/api/user-course?page=1&limit=50', options),
-          fetch('https://mentari.unpam.ac.id/api/semester?page=1&limit=20', options).catch(() => null)
+          fetch('https://mentari.unpam.ac.id/api/semester?page=1&limit=20', options).catch(() => null),
+          fetch('https://mentari.unpam.ac.id/api/program-studi?page=1&limit=200', options).catch(() => null)
         ]);
 
         if (semRes && semRes.ok) {
@@ -8854,6 +8881,16 @@ class MentariDashboard {
             const activeSem = semList.find(s => s?.active) || semList[0];
             if (activeSem?.nama_semester) {
               this._activeSemesterName = String(activeSem.nama_semester).trim();
+            }
+          } catch {}
+        }
+
+        if (prodiRes && prodiRes.ok) {
+          try {
+            const prodiJson = await prodiRes.json();
+            const prodiList = Array.isArray(prodiJson?.data) ? prodiJson.data : (Array.isArray(prodiJson) ? prodiJson : []);
+            if (prodiList.length > 0) {
+              this._prodiDirectory = prodiList;
             }
           } catch {}
         }
@@ -8883,6 +8920,11 @@ class MentariDashboard {
         const resData = await res.json();
         const list = Array.isArray(resData) ? resData : (resData.data || []);
         this.courses = list;
+        this._detectedProdi = inferStudentProdi(list, this._prodiDirectory);
+        const inpProdiSync = this.shadow?.getElementById('input-student-prodi');
+        if (inpProdiSync && this._detectedProdi) {
+          inpProdiSync.placeholder = `Otomatis: ${this._detectedProdi}`;
+        }
 
         if (list.length === 0) {
           this.hasSyncedCourseDetails = true;
@@ -9196,7 +9238,7 @@ class MentariDashboard {
 
               // Ekstrak & sinkronkan status Ujian (UTS / UAS) untuk mata kuliah ini
               const semLabel = this._activeSemesterName || formatSemesterCode(c?.id_semester_registrasi);
-              const courseExams = extractExamItems(c, cData, courseLecturer, semLabel);
+              const courseExams = extractExamItems(c, cData, courseLecturer, semLabel, this._prodiDirectory);
               if (courseExams.length > 0) {
                 const enrichedExams = await Promise.all(courseExams.map(async (ex) => {
                   let nextEx = { ...ex, lecturer: ex.lecturer || courseLecturer || '' };
@@ -9266,6 +9308,7 @@ class MentariDashboard {
             evaluations: evalItems,
             examItems: this.examItems,
             activeSemesterName: this._activeSemesterName,
+            detectedProdi: this._detectedProdi,
             courseDetails: this.courseDetails,
             students: this.students,
             courseForumsMeta: this.courseForumsMeta,

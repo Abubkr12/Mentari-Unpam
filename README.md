@@ -1,10 +1,10 @@
 <div align="center">
   <img src="./src/assets/icon.png" width="128" alt="Mentari Mod Modern Edition Logo">
   
-  # MENTARI MOD - Modern Edition v2.2.0
+  # MENTARI MOD - Modern Edition v2.2.1
   ### *Asisten Pembelajaran Daring Cerdas & Terpadu LMS Universitas Pamulang*
   
-  [![Version](https://img.shields.io/badge/version-2.2.0-blue?style=for-the-badge)](https://github.com/Abubkr12/Mentari-Unpam/releases/latest)
+  [![Version](https://img.shields.io/badge/version-2.2.1-blue?style=for-the-badge)](https://github.com/Abubkr12/Mentari-Unpam/releases/latest)
   [![Manifest](https://img.shields.io/badge/Manifest-V3-amber?style=for-the-badge)](https://developer.chrome.com/docs/extensions/mv3/)
   [![License](https://img.shields.io/badge/license-MIT-green?style=for-the-badge)](LICENSE)
 
@@ -67,7 +67,7 @@ Fitur otomatisasi sekuensial cerdas untuk menyelesaikan evaluasi tanpa hambatan 
 ### 6. Tab Ujian (UTS/UAS) & Lembar Jawaban UNPAM
 - **Deteksi Periode UTS/UAS Aktif**: Tab Ujian muncul dinamis saat semester berjalan memiliki section UTS atau UAS (tanpa mencampur arsip ujian lama yang sudah selesai), dilengkapi badge angka jumlah ujian yang belum dikumpulkan di navbar serta notifikasi ringkas di dalam tab Ujian.
 - **Status Real-Time, Tag Instruksi & Navigasi Tab Sama**: Mengambil status pengumpulan, catatan nilai, dan tenggat langsung dari `/api/assignment/{id}`, menyediakan filter status, tombol **Unduh Soal** langsung, pembuka halaman **Buka Assignment** di tab yang sama agar hemat memori, serta tag metode pengumpulan dari instruksi dosen (`Tulis Tangan`, `Diketik`, `Scan PDF`, `Format PDF`, `Unggah File`).
-- **Generator Lembar Jawaban Kosong UNPAM**: Menyediakan tombol cetak A4 **Kop Bergaris** dan **Kop Polos** lengkap dengan logo resmi UNPAM dan kop identitas otomatis (nama, NIM, semester, kelas, mata kuliah, dosen, serta program studi), sementara area isi jawaban tetap dibiarkan kosong untuk ditulis tangan.
+- **Generator Lembar Jawaban Kosong UNPAM**: Menyediakan tombol cetak A4 **Kop Bergaris** (font Trebuchet MS Bold dan garis folio penuh tanpa garis tepi kiri/kanan luar sesuai format resmi UNPAM) dan **Kop Polos** (Times New Roman, Calibri, dan Arial Bold) lengkap dengan logo resmi UNPAM serta auto-detect nomor semester mahasiswa dari kode kelas UNPAM dan auto-detect Program Studi dari API/kode PDDIKTI UNPAM (tetap dapat diubah di Pengaturan atau toolbar cetak), sementara area isi jawaban dibiarkan kosong untuk ditulis tangan.
 
 ### 7. Tab Mata Kuliah (Accordion Pertemuan & Unduh Materi)
 - Menampilkan seluruh mata kuliah aktif beserta metadata SKS, jadwal hari, kelas, dan progress bar pertemuan secara monotonik (pertemuan kosong tidak menurunkan progres).
@@ -91,14 +91,14 @@ Fitur otomatisasi sekuensial cerdas untuk menyelesaikan evaluasi tanpa hambatan 
 ## Panduan Instalasi (Step-by-Step)
 
 ### Opsi A: Dari Paket Rilis Resmi (`.zip`) - Direkomendasikan
-1. Buka halaman [GitHub Releases](https://github.com/Abubkr12/Mentari-Unpam/releases/latest) atau [GitLab Releases](https://gitlab.com/Abubkr12/mentari-unpam/-/releases) dan unduh file **`Mentari-Unpam-v2.2.0-extension.zip`**.
+1. Buka halaman [GitHub Releases](https://github.com/Abubkr12/Mentari-Unpam/releases/latest) atau [GitLab Releases](https://gitlab.com/Abubkr12/mentari-unpam/-/releases) dan unduh file **`Mentari-Unpam-v2.2.1-extension.zip`**.
 2. Ekstrak file `.zip` tersebut ke sebuah folder permanen di komputer Anda (misal `C:\Extensions\Mentari-Unpam`).
 3. Buka browser Chromium (Chrome/Edge/Brave) lalu ketik `chrome://extensions/` di address bar.
 4. Nyalakan toggle **"Developer mode"** (Mode pengembang) di pojok kanan atas.
 5. Klik tombol **"Load unpacked"** di pojok kiri atas, lalu pilih folder hasil ekstraksi tadi (folder yang berisi `manifest.json`).
 
 ### Cara Update dari Versi Sebelumnya (Tanpa Menghapus API Key)
-1. Unduh file **`Mentari-Unpam-v2.2.0-extension.zip`** terbaru dari halaman rilis atau dari notifikasi pembaruan di ekstensi.
+1. Unduh file **`Mentari-Unpam-v2.2.1-extension.zip`** terbaru dari halaman rilis atau dari notifikasi pembaruan di ekstensi.
 2. Ekstrak dan timpa (Replace) isi folder ekstensi lama Anda dengan isi paket terbaru.
 3. Buka `chrome://extensions/`, pastikan Developer mode aktif, lalu klik tombol **Reload** (ikon panah melingkar) pada kartu **Mentari Mod Modern Edition**. API Key dan pengaturan lokal Anda tetap tersimpan.
 

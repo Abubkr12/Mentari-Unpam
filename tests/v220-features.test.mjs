@@ -10,7 +10,11 @@ import {
   extractInstructionHints,
   extractExamItems,
   mergeAssignmentStatus,
-  detectActiveExamPeriod
+  detectActiveExamPeriod,
+  extractSemesterNumberFromClass,
+  inferStudentSemester,
+  resolveProdiName,
+  inferStudentProdi
 } from '../src/utils/exam-parser.js';
 import { extractCourseDetail } from '../src/utils/course-parser.js';
 import { buildAnswerSheetHtml } from '../src/utils/answer-sheet-generator.js';
@@ -191,21 +195,85 @@ test('extractCourseDetail excludes UTS/UAS sections from regular meeting progres
   assert.equal(detail.sections[1].examType, 'UAS');
 });
 
-test('buildAnswerSheetHtml embeds UNPAM logo, supports lined & plain variants, and escapes XSS safely', () => {
-  const html = buildAnswerSheetHtml({
+test('extractSemesterNumberFromClass and inferStudentSemester resolve student semester cleanly', () => {
+  assert.equal(extractSemesterNumberFromClass('04GSDE003'), '4');
+  assert.equal(extractSemesterNumberFromClass('01TPLP001'), '1');
+  assert.equal(extractSemesterNumberFromClass('10SMJM002'), '10');
+  assert.equal(extractSemesterNumberFromClass('GENERAL'), '');
+
+  const mixedCourses = [
+    { kode_course: '20261-04GSDE003-C1', coursename: '[3] IPS # 04GSDE003 (Sabtu)', id_kelas: '04GSDE003', id_semester_registrasi: '20261' },
+    { kode_course: '20261-04GSDE003-C2', coursename: '[3] IPA # 04GSDE003 (Sabtu)', id_kelas: '04GSDE003', id_semester_registrasi: '20261' },
+    { kode_course: '20261-02GSDE001-C3', coursename: '[2] PKN # 02GSDE001 (Sabtu)', id_kelas: '02GSDE001', id_semester_registrasi: '20261' },
+    { kode_course: '20241-PKKMB', coursename: 'PKKMB', id_kelas: '01PKKMB', id_semester_registrasi: '20241' }
+  ];
+  assert.equal(inferStudentSemester(mixedCourses, '241012450045'), '4');
+
+  const noPrefixCourses = [
+    { kode_course: 'C1', coursename: 'Matkul Umum', id_semester_registrasi: '20261' }
+  ];
+  assert.equal(inferStudentSemester(noPrefixCourses, '241012450045'), '5');
+});
+
+test('resolveProdiName and inferStudentProdi combine live API list, PDDIKTI codes, and class fallback', () => {
+  assert.equal(resolveProdiName('86206'), 'Pendidikan Guru Sekolah Dasar');
+  assert.equal(resolveProdiName('55201'), 'Teknik Informatika');
+  assert.equal(
+    resolveProdiName('99999', [{ id_prodi: '99999', nama_prodi: 'Psikologi' }]),
+    'Psikologi'
+  );
+  assert.equal(resolveProdiName('', [], '04GSDE003'), 'Pendidikan Guru Sekolah Dasar');
+
+  const courses = [
+    { kode_course: '20261-04GSDE003-22GSD0163', coursename: '[3] Matematika SD # 04GSDE003', id_prodi: '86206' },
+    { kode_course: '20261-04GSDE003-22GSD0193', coursename: '[3] IPS SD # 04GSDE003', shortname: '86206-22GSD0193-04GSDE003-20261-1' },
+    { kode_course: '20241-PKKMB', coursename: 'PKKMB', id_prodi: '99999' }
+  ];
+  assert.equal(inferStudentProdi(courses), 'Pendidikan Guru Sekolah Dasar');
+});
+
+test('buildAnswerSheetHtml matches UNPAM lined & plain templates, uses student semester, and escapes XSS safely', () => {
+  const plainHtml = buildAnswerSheetHtml({
     variant: 'plain',
     pageCount: 2,
     studentName: 'Budi </script><script>alert(1)</script>',
     studentNim: '241000000001',
-    semesterLabel: formatSemesterCode('20261'),
+    semesterLabel: '4',
     kelas: '04GSDE003',
     prodi: 'S1 PGSD',
     courseTitle: 'Pendidikan IPS SD',
     lecturer: 'Dosen Contoh'
   });
-  assert.ok(html.includes('data:image/png;base64,'));
-  assert.ok(html.includes('UNIVERSITAS PAMULANG'));
-  assert.ok(html.includes('plain-area'));
-  assert.ok(!html.includes('<script>alert(1)</script>'));
-  assert.ok(html.includes('&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt;'));
+  assert.ok(plainHtml.includes('data:image/png;base64,'));
+  assert.ok(plainHtml.includes('UNIVERSITAS PAMULANG'));
+  assert.ok(plainHtml.includes('is-plain'));
+  assert.ok(plainHtml.includes('plain-area'));
+  assert.ok(plainHtml.includes('Times New Roman'));
+  assert.ok(plainHtml.includes('Calibri'));
+  assert.ok(plainHtml.includes('<td class="val val-semester">4</td>'));
+  assert.ok(!plainHtml.includes('GANJIL 2026/2027'));
+  assert.ok(plainHtml.includes('.a4-sheet.is-plain .inner-table td.val {\n      border-bottom: none;'));
+  assert.ok(!plainHtml.includes('<script>alert(1)</script>'));
+  assert.ok(plainHtml.includes('&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt;'));
+
+  const linedHtml = buildAnswerSheetHtml({
+    variant: 'lined',
+    pageCount: 2,
+    studentName: 'AWALIA PUTRI ZAMARI',
+    studentNim: '241012450045',
+    semesterLabel: '4',
+    kelas: '04GSDE003',
+    prodi: 'PGSD',
+    courseTitle: 'Pendidikan IPA SD',
+    lecturer: 'TITA PUSPITASARI S.Pd., M.Pd.'
+  });
+  assert.ok(linedHtml.includes('Trebuchet MS'));
+  assert.ok(linedHtml.includes('is-lined'));
+  assert.ok(linedHtml.includes('4 / 04GSDE003'));
+  assert.ok(linedHtml.includes('id="ctrl-semester"'));
+  assert.ok(linedHtml.includes('border-left: none;\n      border-right: none;'));
+  assert.ok(linedHtml.includes('border-right: 0.75pt solid #000000;'));
+
+  const headerPart = linedHtml.split('<div class="sheet-title">LEMBAR JAWABAN</div>')[0];
+  assert.ok(!headerPart.includes('<td class="lbl">&nbsp;</td>'));
 });
