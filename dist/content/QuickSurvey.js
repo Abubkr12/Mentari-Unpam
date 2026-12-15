@@ -608,17 +608,23 @@
       }
       this.container.appendChild(card);
     }
-    success(message, title = "Berhasil") {
-      this.show({ title, message, type: "success" });
+    _notify(type, defaultTitle, defaultDuration, message, titleOrDuration) {
+      const isNumericArg = typeof titleOrDuration === "number" && Number.isFinite(titleOrDuration);
+      const title = isNumericArg || !titleOrDuration ? defaultTitle : String(titleOrDuration);
+      const duration = isNumericArg ? titleOrDuration : defaultDuration;
+      this.show({ title, message, type, duration });
     }
-    error(message, title = "Terjadi Kesalahan") {
-      this.show({ title, message, type: "error", duration: 6e3 });
+    success(message, titleOrDuration) {
+      this._notify("success", "Berhasil", 4500, message, titleOrDuration);
     }
-    warning(message, title = "Perhatian") {
-      this.show({ title, message, type: "warning" });
+    error(message, titleOrDuration) {
+      this._notify("error", "Terjadi Kesalahan", 6e3, message, titleOrDuration);
     }
-    info(message, title = "Informasi") {
-      this.show({ title, message, type: "info" });
+    warning(message, titleOrDuration) {
+      this._notify("warning", "Perhatian", 4500, message, titleOrDuration);
+    }
+    info(message, titleOrDuration) {
+      this._notify("info", "Informasi", 4500, message, titleOrDuration);
     }
   };
   var Toast = new ToastManager();

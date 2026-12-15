@@ -3350,7 +3350,12 @@ class MentariDashboard {
 
       if (res.hasUpdate && silent && !this._shownUpdateToast) {
         this._shownUpdateToast = true;
-        Toast.info(`Pembaruan Mentari Mod v${res.latestVersion} tersedia. Buka Pengaturan untuk unduh ZIP.`, 6000);
+        Toast.show({
+          title: 'Pembaruan Tersedia',
+          message: `Mentari Mod v${res.latestVersion} tersedia. Buka Pengaturan untuk unduh ZIP.`,
+          type: 'info',
+          duration: 6000
+        });
       } else if (!silent) {
         if (!res.success) {
           Toast.warning(res.error || 'Gagal menghubungi GitHub.');
