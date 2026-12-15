@@ -2784,7 +2784,7 @@ class MentariDashboard {
             <div class="settings-item">
               <div class="settings-info">
                 <h4>Pembaruan Ekstensi</h4>
-                <p id="installed-version-label">Versi terpasang: v2.2.1</p>
+                <p id="installed-version-label">Versi terpasang: v2.2.2</p>
               </div>
               <button class="btn-config" id="btn-check-update" type="button">Periksa Pembaruan</button>
             </div>
@@ -3018,7 +3018,7 @@ class MentariDashboard {
 
     const installedLabel = this.shadow.getElementById('installed-version-label');
     if (installedLabel) {
-      let ver = '2.2.1';
+      let ver = '2.2.2';
       try {
         if (Storage.isContextValid() && chrome.runtime?.getManifest) {
           ver = chrome.runtime.getManifest().version || ver;

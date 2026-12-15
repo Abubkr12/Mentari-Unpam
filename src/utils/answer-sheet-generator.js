@@ -113,12 +113,8 @@ function renderSheetsHtml(variant, pageCount, data) {
   return pages.join('');
 }
 
-function safeJsonForScript(value) {
-  return JSON.stringify(value).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
-}
-
 /**
- * Bangun dokumen HTML lengkap (A4 siap cetak) Lembar Jawaban kosong UNPAM.
+ * Bangun dokumen HTML lengkap (A4 siap cetak) Lembar Jawaban kosong UNPAM tanpa inline script.
  */
 export function buildAnswerSheetHtml(options = {}) {
   const variant = options.variant === 'plain' ? 'plain' : 'lined';
@@ -510,123 +506,12 @@ export function buildAnswerSheetHtml(options = {}) {
   <main id="sheets-root" class="sheets-root">
     ${renderSheetsHtml(variant, pageCount, data)}
   </main>
-  <script>
-    (function () {
-      var state = {
-        variant: ${safeJsonForScript(variant)},
-        pageCount: ${pageCount},
-        data: ${safeJsonForScript(data)}
-      };
-      var root = document.getElementById('sheets-root');
-      var selVariant = document.getElementById('ctrl-variant');
-      var selPages = document.getElementById('ctrl-pages');
-      var inpSemester = document.getElementById('ctrl-semester');
-      var inpProdi = document.getElementById('ctrl-prodi');
-      var btnPrint = document.getElementById('btn-print');
-
-      function esc(v) {
-        return String(v || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-      }
-
-      function syncSemesterDom(val) {
-        state.data.semesterLabel = val;
-        var sk = [val, state.data.kelas].filter(Boolean).join(' / ');
-        document.querySelectorAll('.val-semester').forEach(function (el) { el.textContent = val; });
-        document.querySelectorAll('.val-semester-kelas').forEach(function (el) { el.textContent = sk; });
-      }
-
-      function rebuild() {
-        var v = state.variant;
-        var d = state.data;
-        var sk = [d.semesterLabel, d.kelas].filter(Boolean).join(' / ');
-        var left = v === 'plain'
-          ? '<tr><td class="lbl">Nama Mahasiswa</td><td class="sep">:</td><td class="val">' + esc(d.studentName) + '</td></tr>' +
-            '<tr><td class="lbl">Nomor Induk Mahasiswa</td><td class="sep">:</td><td class="val">' + esc(d.studentNim) + '</td></tr>' +
-            '<tr><td class="lbl">Semester</td><td class="sep">:</td><td class="val val-semester">' + esc(d.semesterLabel) + '</td></tr>' +
-            '<tr><td class="lbl">Program Studi</td><td class="sep">:</td><td class="val val-prodi">' + esc(d.prodi) + '</td></tr>'
-          : '<tr><td class="lbl">Nama Mahasiswa</td><td class="sep">:</td><td class="val">' + esc(d.studentName) + '</td></tr>' +
-            '<tr><td class="lbl">Nomor Induk Mahasiswa</td><td class="sep">:</td><td class="val">' + esc(d.studentNim) + '</td></tr>' +
-            '<tr><td class="lbl">Semester / Kelas</td><td class="sep">:</td><td class="val val-semester-kelas">' + esc(sk) + '</td></tr>' +
-            '<tr><td class="lbl">Program Studi</td><td class="sep">:</td><td class="val val-prodi">' + esc(d.prodi) + '</td></tr>';
-        var right = v === 'plain'
-          ? '<tr><td class="lbl">Mata Kuliah</td><td class="sep">:</td><td class="val">' + esc(d.courseTitle) + '</td></tr>' +
-            '<tr><td class="lbl">Nama Dosen</td><td class="sep">:</td><td class="val">' + esc(d.lecturer) + '</td></tr>' +
-            '<tr><td class="lbl">Kelas</td><td class="sep">:</td><td class="val">' + esc(d.kelas) + '</td></tr>' +
-            '<tr><td class="lbl">Nilai</td><td class="sep">:</td><td class="val"></td></tr>'
-          : '<tr><td class="lbl">Mata Kuliah</td><td class="sep">:</td><td class="val">' + esc(d.courseTitle) + '</td></tr>' +
-            '<tr><td class="lbl">Nama Dosen</td><td class="sep">:</td><td class="val">' + esc(d.lecturer) + '</td></tr>' +
-            '<tr><td class="lbl">Nilai</td><td class="sep">:</td><td class="val"></td></tr>';
-
-        var a1 = v === 'plain'
-          ? 'Jl. Surya Kencana No.1 Pamulang Barat, Pamulang, Tangerang Selatan, Banten kode Pos 15417'
-          : 'Jln. Surya Kencana No.1 Pamulang Barat, Pamulang, Tangerang Selatan - Banten, Kode Pos 15417';
-        var a2 = v === 'plain'
-          ? 'Telp 021-7412566 Fax. 021-7412566'
-          : 'Telp/Fax. (021) 741 2566, Website: www.unpam.ac.id';
-
-        var inner = '<header class="kop">' +
-          '<img class="kop-logo" src="' + ${safeJsonForScript(UNPAM_LOGO_DATA_URI)} + '" alt="Logo Universitas Pamulang" />' +
-          '<div class="kop-text">' +
-            '<div class="kop-yayasan">YAYASAN SASMITA JAYA</div>' +
-            '<div class="kop-univ">UNIVERSITAS PAMULANG</div>' +
-            '<div class="kop-addr">' + a1 + '</div>' +
-            '<div class="kop-addr">' + a2 + '</div>' +
-          '</div></header><hr class="kop-divider" />' +
-          '<section class="meta-box"><table class="meta-table"><tbody><tr>' +
-          '<td class="meta-col"><table class="inner-table">' + left + '</table></td>' +
-          '<td class="meta-col"><table class="inner-table">' + right + '</table></td>' +
-          '</tr></tbody></table></section><div class="sheet-title">LEMBAR JAWABAN</div>';
-
-        var kop = v === 'plain' ? inner : '<div class="kop-wrap">' + inner + '</div>';
-        var vClass = v === 'plain' ? 'is-plain' : 'is-lined';
-
-        var html = '';
-        for (var p = 1; p <= state.pageCount; p++) {
-          var isFirst = p === 1;
-          var lines = '';
-          if (v === 'lined') {
-            var count = isFirst ? 30 : 39;
-            for (var i = 0; i < count; i++) {
-              lines += '<div class="ruled-row"><span class="ruled-margin"></span><span class="ruled-body"></span></div>';
-            }
-            lines = '<div class="ruled-area">' + lines + '</div>';
-          } else {
-            lines = '<div class="plain-area"></div>';
-          }
-          html += '<article class="a4-sheet ' + vClass + ' ' + (isFirst ? 'is-first' : 'is-cont') + '">' + (isFirst ? kop : '') + lines + '</article>';
-        }
-        root.innerHTML = html;
-      }
-
-      if (root) root.dataset.bound = '1';
-      selVariant.addEventListener('change', function () {
-        state.variant = selVariant.value === 'plain' ? 'plain' : 'lined';
-        rebuild();
-      });
-      selPages.addEventListener('change', function () {
-        state.pageCount = Math.min(4, Math.max(1, parseInt(selPages.value, 10) || 2));
-        rebuild();
-      });
-      inpSemester.addEventListener('input', function () {
-        syncSemesterDom(inpSemester.value);
-      });
-      inpProdi.addEventListener('input', function () {
-        state.data.prodi = inpProdi.value;
-        document.querySelectorAll('.val-prodi').forEach(function (el) {
-          el.textContent = inpProdi.value;
-        });
-      });
-      btnPrint.addEventListener('click', function () {
-        window.print();
-      });
-    })();
-  </script>
 </body>
 </html>`;
 }
 
 /**
- * Buka tab baru siap cetak untuk Lembar Jawaban kosong UNPAM.
+ * Buka tab baru siap cetak untuk Lembar Jawaban kosong UNPAM (binding murni lewat DOM listener, bebas error CSP MV3).
  */
 export function openAnswerSheetPrintWindow(options = {}) {
   if (typeof window === 'undefined') return { ok: false, reason: 'no_window' };

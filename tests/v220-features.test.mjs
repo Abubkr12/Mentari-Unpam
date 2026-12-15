@@ -276,4 +276,6 @@ test('buildAnswerSheetHtml matches UNPAM lined & plain templates, uses student s
 
   const headerPart = linedHtml.split('<div class="sheet-title">LEMBAR JAWABAN</div>')[0];
   assert.ok(!headerPart.includes('<td class="lbl">&nbsp;</td>'));
+  assert.ok(!plainHtml.includes('<script'));
+  assert.ok(!linedHtml.includes('<script'));
 });
