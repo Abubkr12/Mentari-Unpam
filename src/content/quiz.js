@@ -71,33 +71,31 @@ class QuizAssistant {
     this._injectFloatingControl();
     this._applyTheme(this.currentTheme);
 
-    if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
-      chrome.storage.onChanged.addListener((changes, area) => {
-        if (area === 'local' && (changes.gemini_model || changes.gemini_thinking_level)) {
-          const nextModel = (changes.gemini_model?.newValue && VALID_MODEL_IDS.includes(changes.gemini_model.newValue))
-            ? changes.gemini_model.newValue
-            : this.activeModel;
-          const nextThinking = resolveThinkingLevelForModel(
-            nextModel,
-            changes.gemini_thinking_level?.newValue ?? this.activeThinkingLevel
-          );
-          this.activeModel = nextModel;
-          this.activeThinkingLevel = nextThinking;
+    Storage.onChanged((changes, area) => {
+      if (area === 'local' && (changes.gemini_model || changes.gemini_thinking_level)) {
+        const nextModel = (changes.gemini_model?.newValue && VALID_MODEL_IDS.includes(changes.gemini_model.newValue))
+          ? changes.gemini_model.newValue
+          : this.activeModel;
+        const nextThinking = resolveThinkingLevelForModel(
+          nextModel,
+          changes.gemini_thinking_level?.newValue ?? this.activeThinkingLevel
+        );
+        this.activeModel = nextModel;
+        this.activeThinkingLevel = nextThinking;
 
-          const selectModel = this.shadow?.getElementById('quiz-select-model');
-          if (selectModel && selectModel.value !== nextModel) {
-            selectModel.value = nextModel;
-          }
-          this._syncThinkingSelect(this.shadow?.getElementById('quiz-select-thinking'), nextModel, nextThinking, false);
-
-          const hudSelect = this.hudShadow?.getElementById('hud-select-model');
-          if (hudSelect && hudSelect.value !== nextModel) {
-            hudSelect.value = nextModel;
-          }
-          this._syncThinkingSelect(this.hudShadow?.getElementById('hud-select-thinking'), nextModel, nextThinking, true);
+        const selectModel = this.shadow?.getElementById('quiz-select-model');
+        if (selectModel && selectModel.value !== nextModel) {
+          selectModel.value = nextModel;
         }
-      });
-    }
+        this._syncThinkingSelect(this.shadow?.getElementById('quiz-select-thinking'), nextModel, nextThinking, false);
+
+        const hudSelect = this.hudShadow?.getElementById('hud-select-model');
+        if (hudSelect && hudSelect.value !== nextModel) {
+          hudSelect.value = nextModel;
+        }
+        this._syncThinkingSelect(this.hudShadow?.getElementById('hud-select-thinking'), nextModel, nextThinking, true);
+      }
+    });
 
     await this._checkAndInitAutoPilot();
   }
@@ -2893,25 +2891,13 @@ class QuizAssistant {
     );
 
     // Panggil Service Worker
-    const response = await new Promise((resolve) => {
-      try {
-        chrome.runtime.sendMessage({
-          action: 'generateGeminiContent',
-          prompt,
-          systemInstruction,
-          model: chosenModel,
-          thinkingLevel: chosenThinking
-        }, (res) => {
-          if (chrome.runtime?.lastError) {
-            resolve({ success: false, error: chrome.runtime.lastError.message });
-            return;
-          }
-          resolve(res);
-        });
-      } catch (e) {
-        resolve({ success: false, error: e.message });
-      }
-    });
+    const response = await Storage.sendMessage({
+      action: 'generateGeminiContent',
+      prompt,
+      systemInstruction,
+      model: chosenModel,
+      thinkingLevel: chosenThinking
+    }, { success: false, error: 'Context ekstensi perlu dimuat ulang. Refresh halaman lalu coba lagi.' });
 
     if (!response || !response.success) {
       throw new Error(response?.error || 'Gagal memanggil Gemini AI.');

@@ -397,8 +397,8 @@ class GeminiChatbot {
       if (gemini_model && validModelIds.includes(gemini_model)) {
         modelSelect.value = gemini_model;
       } else {
-        modelSelect.value = 'gemini-4-hydrogen';
-        Storage.set({ gemini_model: 'gemini-4-hydrogen' });
+        modelSelect.value = DEFAULT_FREE_MODEL;
+        Storage.set({ gemini_model: DEFAULT_FREE_MODEL });
       }
     });
 
@@ -410,16 +410,14 @@ class GeminiChatbot {
       }
     });
 
-    if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
-      chrome.storage.onChanged.addListener((changes, area) => {
-        if (area === 'local' && changes.gemini_model) {
-          const newModel = changes.gemini_model.newValue;
-          if (newModel && validModelIds.includes(newModel) && modelSelect.value !== newModel) {
-            modelSelect.value = newModel;
-          }
+    Storage.onChanged((changes, area) => {
+      if (area === 'local' && changes.gemini_model) {
+        const newModel = changes.gemini_model.newValue;
+        if (newModel && validModelIds.includes(newModel) && modelSelect.value !== newModel) {
+          modelSelect.value = newModel;
         }
-      });
-    }
+      }
+    });
 
     trigger.addEventListener('click', () => {
       this.isOpen = !this.isOpen;
@@ -438,7 +436,7 @@ class GeminiChatbot {
       windowEl.classList.remove('open');
     });
 
-    const handleSend = () => {
+    const handleSend = async () => {
       const text = input.value.trim();
       if (!text) return;
 
@@ -447,19 +445,19 @@ class GeminiChatbot {
 
       const loadingEl = this._appendMessage('ai', 'Sedang memikirkan jawaban...');
 
-      chrome.runtime.sendMessage({
+      const res = await Storage.sendMessage({
         action: 'generateGeminiContent',
         prompt: text,
         systemInstruction: 'Kamu adalah asisten belajar mahasiswa Universitas Pamulang (UNPAM). Jawablah dengan cerdas, ramah, dan solutif.',
         model: modelSelect.value
-      }, (res) => {
-        if (res && res.success) {
-          loadingEl.textContent = res.text;
-        } else {
-          loadingEl.textContent = 'Gagal mendapatkan jawaban: ' + (res ? res.error : 'Koneksi error');
-        }
-        body.scrollTop = body.scrollHeight;
-      });
+      }, { success: false, error: 'Ekstensi baru dimuat ulang. Refresh halaman lalu coba lagi.' });
+
+      if (res && res.success) {
+        loadingEl.textContent = res.text;
+      } else {
+        loadingEl.textContent = 'Gagal mendapatkan jawaban: ' + (res ? res.error : 'Koneksi error');
+      }
+      body.scrollTop = body.scrollHeight;
     };
 
     sendBtn.addEventListener('click', handleSend);

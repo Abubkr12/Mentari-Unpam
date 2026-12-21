@@ -85,17 +85,17 @@ class MentariDashboard {
     this._autoCheckUpdate = true;
     this._shownUpdateToast = false;
     this.currentTheme = ThemeHelper.detectSystemTheme();
+    this.themePreference = 'system';
     this._init();
   }
 
   async _init() {
-    console.log('[Mentari Mod] Dashboard & Token Engine aktif.');
-
-    // Muat preferensi tema adaptif (mengikuti OS/browser jika belum disetel manual)
     try {
+      this.themePreference = await ThemeHelper.getThemePreference();
       this.currentTheme = await ThemeHelper.getEffectiveTheme();
-      ThemeHelper.watchTheme((newTheme) => {
-        this._applyTheme(newTheme);
+      ThemeHelper.watchTheme((newTheme, pref) => {
+        if (pref) this.themePreference = pref;
+        this._applyTheme(newTheme, pref);
       });
     } catch {}
 
@@ -2744,8 +2744,9 @@ class MentariDashboard {
                 <p>Pilih mode tampilan antarmuka Gelap (Obsidian) atau Terang (Clean Light).</p>
               </div>
               <select id="select-dashboard-theme" class="select-field">
-                <option value="dark">Mode Gelap (Emas & Obsidian)</option>
-                <option value="light">Mode Terang (Clean Light)</option>
+                <option value="system">Ikuti Sistem (Otomatis)</option>
+                <option value="light">Mode Terang</option>
+                <option value="dark">Mode Gelap</option>
               </select>
             </div>
 
@@ -2784,7 +2785,7 @@ class MentariDashboard {
             <div class="settings-item">
               <div class="settings-info">
                 <h4>Pembaruan Ekstensi</h4>
-                <p id="installed-version-label">Versi terpasang: v2.2.2</p>
+                <p id="installed-version-label">Versi terpasang: v2.3.0</p>
               </div>
               <button class="btn-config" id="btn-check-update" type="button">Periksa Pembaruan</button>
             </div>
@@ -2882,19 +2883,21 @@ class MentariDashboard {
       });
     }
     if (btnCheckHealth) {
-      btnCheckHealth.addEventListener('click', () => {
+      btnCheckHealth.addEventListener('click', async () => {
         btnCheckHealth.disabled = true;
         btnCheckHealth.textContent = 'Memeriksa...';
-        chrome.runtime.sendMessage({ action: 'checkModelsHealth' }, (res) => {
-          btnCheckHealth.disabled = false;
-          btnCheckHealth.textContent = 'Cek Koneksi API';
-          if (res?.success) {
-            Toast.success('Status endpoint model berhasil disinkronkan dari Google API.');
-            this._renderModelStatusPanel();
-          } else {
-            Toast.warning(res?.error || 'Gagal memeriksa koneksi Google API.');
-          }
-        });
+        const res = await Storage.sendMessage(
+          { action: 'checkModelsHealth' },
+          { success: false, error: 'Context ekstensi perlu dimuat ulang. Refresh halaman Mentari lalu coba lagi.' }
+        );
+        btnCheckHealth.disabled = false;
+        btnCheckHealth.textContent = 'Cek Koneksi API';
+        if (res?.success) {
+          Toast.success('Status endpoint model berhasil disinkronkan dari Google API.');
+          this._renderModelStatusPanel();
+        } else {
+          Toast.warning(res?.error || 'Gagal memeriksa koneksi Google API.');
+        }
       });
     }
 
@@ -2943,24 +2946,43 @@ class MentariDashboard {
       });
     }
 
-    if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
-      chrome.storage.onChanged.addListener((changes, area) => {
-        if (area === 'local' && (changes.gemini_model || changes.gemini_thinking_level)) {
-          const nextModel = (changes.gemini_model?.newValue && validModelIds.includes(changes.gemini_model.newValue))
-            ? changes.gemini_model.newValue
-            : selectModel.value;
-          if (selectModel.value !== nextModel) {
-            selectModel.value = nextModel;
-            this._renderModelStatusPanel();
-          }
-          const nextLevel = changes.gemini_thinking_level?.newValue ?? selectThinking?.value;
-          renderThinkingOptions(nextModel, nextLevel);
-        }
-        if (area === 'local' && changes.mentari_model_telemetry && this.isOpen) {
+    Storage.onChanged((changes, area) => {
+      if (area !== 'local') return;
+      if (changes.gemini_model || changes.gemini_thinking_level) {
+        const nextModel = (changes.gemini_model?.newValue && validModelIds.includes(changes.gemini_model.newValue))
+          ? changes.gemini_model.newValue
+          : selectModel.value;
+        if (selectModel.value !== nextModel) {
+          selectModel.value = nextModel;
           this._renderModelStatusPanel();
         }
-      });
-    }
+        const nextLevel = changes.gemini_thinking_level?.newValue ?? selectThinking?.value;
+        renderThinkingOptions(nextModel, nextLevel);
+      }
+      if (changes.mentari_model_telemetry && this.isOpen) {
+        this._renderModelStatusPanel();
+      }
+      if (changes.mentari_auto_finish_quiz) {
+        const el = this.shadow?.getElementById('toggle-auto-finish');
+        if (el) el.checked = Boolean(changes.mentari_auto_finish_quiz.newValue);
+      }
+      if (changes.gemini_auto_fallback) {
+        const el = this.shadow?.getElementById('toggle-auto-fallback');
+        if (el) el.checked = changes.gemini_auto_fallback.newValue === true;
+      }
+      if (changes.mentari_student_prodi) {
+        const el = this.shadow?.getElementById('input-student-prodi');
+        const nextVal = String(changes.mentari_student_prodi.newValue || '');
+        this._studentProdi = nextVal;
+        if (el && el.value !== nextVal) el.value = nextVal;
+      }
+      if (changes.mentari_auto_check_update) {
+        const el = this.shadow?.getElementById('toggle-auto-update');
+        const enabled = changes.mentari_auto_check_update.newValue !== false;
+        this._autoCheckUpdate = enabled;
+        if (el) el.checked = enabled;
+      }
+    });
 
     // Settings trigger
     this.shadow.getElementById('btn-open-api-settings').addEventListener('click', () => {
@@ -3018,7 +3040,7 @@ class MentariDashboard {
 
     const installedLabel = this.shadow.getElementById('installed-version-label');
     if (installedLabel) {
-      let ver = '2.2.2';
+      let ver = '2.3.0';
       try {
         if (Storage.isContextValid() && chrome.runtime?.getManifest) {
           ver = chrome.runtime.getManifest().version || ver;
@@ -3058,7 +3080,10 @@ class MentariDashboard {
 
     const selectTheme = this.shadow.getElementById('select-dashboard-theme');
     if (selectTheme) {
-      selectTheme.value = this.currentTheme;
+      ThemeHelper.getThemePreference().then((pref) => {
+        this.themePreference = pref;
+        selectTheme.value = pref;
+      });
       selectTheme.addEventListener('change', () => {
         this.setTheme(selectTheme.value);
       });
@@ -3079,80 +3104,82 @@ class MentariDashboard {
     }
   }
 
-  _renderModelStatusPanel() {
+  async _renderModelStatusPanel() {
     if (!this.shadow) return;
     const summaryEl = this.shadow.getElementById('model-status-summary');
     const listEl = this.shadow.getElementById('model-status-list');
     if (!listEl) return;
 
-    chrome.runtime.sendMessage({ action: 'getModelTelemetry' }, (res) => {
-      if (!res) return;
-      const { models = ACTIVE_FREE_MODELS, activeModel = DEFAULT_FREE_MODEL, hasKey = false, telemetry } = res;
-      const modelStats = telemetry?.models || {};
-      const activeStats = modelStats[activeModel];
+    const res = await Storage.sendMessage({ action: 'getModelTelemetry' }, null);
+    if (!res) return;
+    const { models = ACTIVE_FREE_MODELS, activeModel = DEFAULT_FREE_MODEL, hasKey = false, telemetry } = res;
+    const modelStats = telemetry?.models || {};
+    const activeStats = modelStats[activeModel];
 
-      if (summaryEl) {
-        if (!hasKey) {
-          summaryEl.textContent = 'API Key belum dipasang — buka Konfigurasi API Key dulu';
-        } else if (activeStats?.status === 'daily_exhausted') {
-          summaryEl.textContent = `Model aktif (${activeModel}) kena limit harian — klik untuk detail`;
-        } else if (activeStats?.status === 'rate_limited') {
-          const secLeft = Math.max(1, Math.ceil((activeStats.cooldownUntil - Date.now()) / 1000));
-          summaryEl.textContent = `Model aktif cooldown ${secLeft}s — klik untuk detail`;
-        } else {
-          const todayReqs = Object.values(modelStats).reduce((s, m) => s + (m.requestsToday || 0), 0);
-          summaryEl.textContent = `6 Model Free Tier aktif • ${todayReqs} request lokal hari ini`;
-        }
+    if (summaryEl) {
+      if (!hasKey) {
+        summaryEl.textContent = 'API Key belum dipasang: buka Konfigurasi API Key dulu';
+      } else if (activeStats?.status === 'daily_exhausted') {
+        summaryEl.textContent = `Model aktif (${activeModel}) kena limit harian: klik untuk detail`;
+      } else if (activeStats?.status === 'rate_limited') {
+        const secLeft = Math.max(1, Math.ceil((activeStats.cooldownUntil - Date.now()) / 1000));
+        summaryEl.textContent = `Model aktif cooldown ${secLeft} detik: klik untuk detail`;
+      } else {
+        const todayReqs = Object.values(modelStats).reduce((s, m) => s + (m.requestsToday || 0), 0);
+        summaryEl.textContent = `${models.length} model Free Tier aktif, ${todayReqs} request lokal hari ini`;
+      }
+    }
+
+    listEl.innerHTML = '';
+    models.forEach((m) => {
+      const st = modelStats[m.id] || {};
+      const isActive = m.id === activeModel;
+      const rpmNow = Array.isArray(st.recentTimestamps) ? st.recentTimestamps.length : 0;
+      const reqToday = st.requestsToday || 0;
+      const tokToday = st.tokensToday || 0;
+
+      let badgeClass = 'ready';
+      let badgeText = 'Siap / Aktif';
+
+      if (!hasKey) {
+        badgeClass = 'unconfigured';
+        badgeText = 'Butuh API Key';
+      } else if (st.status === 'daily_exhausted') {
+        badgeClass = 'exhausted';
+        badgeText = 'Limit Harian (429)';
+      } else if (st.status === 'rate_limited' && st.cooldownUntil > Date.now()) {
+        const secLeft = Math.max(1, Math.ceil((st.cooldownUntil - Date.now()) / 1000));
+        badgeClass = 'limited';
+        badgeText = `Cooldown ${secLeft}s`;
+      } else if (st.status === 'unavailable') {
+        badgeClass = 'exhausted';
+        badgeText = 'Tidak Tersedia (404)';
+      } else if (st.status === 'error') {
+        badgeClass = 'limited';
+        badgeText = 'Gangguan API';
       }
 
-      listEl.innerHTML = '';
-      models.forEach((m) => {
-        const st = modelStats[m.id] || {};
-        const isActive = m.id === activeModel;
-        const rpmNow = Array.isArray(st.recentTimestamps) ? st.recentTimestamps.length : 0;
-        const reqToday = st.requestsToday || 0;
-        const tokToday = st.tokensToday || 0;
-
-        let badgeClass = 'ready';
-        let badgeText = 'Siap / Aktif';
-
-        if (!hasKey) {
-          badgeClass = 'unconfigured';
-          badgeText = 'Butuh API Key';
-        } else if (st.status === 'daily_exhausted') {
-          badgeClass = 'exhausted';
-          badgeText = 'Limit Harian (429)';
-        } else if (st.status === 'rate_limited' && st.cooldownUntil > Date.now()) {
-          const secLeft = Math.max(1, Math.ceil((st.cooldownUntil - Date.now()) / 1000));
-          badgeClass = 'limited';
-          badgeText = `Cooldown ${secLeft}s`;
-        } else if (st.status === 'unavailable') {
-          badgeClass = 'exhausted';
-          badgeText = 'Tidak Tersedia (404)';
-        } else if (st.status === 'error') {
-          badgeClass = 'limited';
-          badgeText = 'Gangguan API';
-        }
-
-        const row = document.createElement('div');
-        row.className = `model-status-row ${isActive ? 'is-active' : ''}`;
-        row.innerHTML = `
-          <div class="ms-left">
-            <div class="ms-name">
-              <span>${m.name}</span>
-              ${isActive ? '<span class="ms-id">(Aktif)</span>' : ''}
-            </div>
-            <div class="ms-metrics">${reqToday} req hari ini · ${rpmNow} RPM · ${tokToday.toLocaleString('id-ID')} token</div>
+      const row = document.createElement('div');
+      row.className = `model-status-row ${isActive ? 'is-active' : ''}`;
+      row.innerHTML = `
+        <div class="ms-left">
+          <div class="ms-name">
+            <span>${m.name}</span>
+            ${isActive ? '<span class="ms-id">(Aktif)</span>' : ''}
           </div>
-          <span class="ms-badge ${badgeClass}" title="${st.lastError || ''}">${badgeText}</span>
-        `;
-        listEl.appendChild(row);
-      });
+          <div class="ms-metrics">${reqToday} req hari ini · ${rpmNow} RPM · ${tokToday.toLocaleString('id-ID')} token</div>
+        </div>
+        <span class="ms-badge ${badgeClass}" title="${st.lastError || ''}">${badgeText}</span>
+      `;
+      listEl.appendChild(row);
     });
   }
 
-  _applyTheme(theme) {
+  _applyTheme(theme, pref = null) {
     this.currentTheme = theme === 'light' ? 'light' : 'dark';
+    if (pref === 'system' || pref === 'light' || pref === 'dark') {
+      this.themePreference = pref;
+    }
     if (!this.shadow) return;
     const overlayEl = this.shadow.querySelector('.overlay');
     const modalEl = this.shadow.querySelector('.modal');
@@ -3163,15 +3190,19 @@ class MentariDashboard {
       modalEl.classList.toggle('theme-light', this.currentTheme === 'light');
     }
     const selectTheme = this.shadow.getElementById('select-dashboard-theme');
-    if (selectTheme && selectTheme.value !== this.currentTheme) {
-      selectTheme.value = this.currentTheme;
+    if (selectTheme && selectTheme.value !== this.themePreference) {
+      selectTheme.value = this.themePreference;
     }
     const btnToggle = this.shadow.getElementById('btn-theme-toggle');
     if (btnToggle) {
       if (this.currentTheme === 'dark') {
-        btnToggle.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" title="Ganti ke Mode Terang"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>`;
+        btnToggle.innerHTML = `<svg width="18" height="18" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>`;
+        btnToggle.title = 'Ganti ke Mode Terang';
+        btnToggle.setAttribute('aria-label', 'Ganti ke Mode Terang');
       } else {
-        btnToggle.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" title="Ganti ke Mode Gelap"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`;
+        btnToggle.innerHTML = `<svg width="18" height="18" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`;
+        btnToggle.title = 'Ganti ke Mode Gelap';
+        btnToggle.setAttribute('aria-label', 'Ganti ke Mode Gelap');
       }
     }
   }
@@ -3181,11 +3212,13 @@ class MentariDashboard {
     await this.setTheme(nextTheme);
   }
 
-  async setTheme(theme) {
-    this.currentTheme = theme === 'light' ? 'light' : 'dark';
-    await ThemeHelper.setManualTheme(this.currentTheme);
-    this._applyTheme(this.currentTheme);
-    Toast.info(`Tema diubah ke: ${this.currentTheme === 'light' ? 'Mode Terang' : 'Mode Gelap'}`);
+  async setTheme(pref) {
+    const normalized = (pref === 'light' || pref === 'dark') ? pref : 'system';
+    this.themePreference = normalized;
+    const effective = await ThemeHelper.setThemePreference(normalized);
+    this._applyTheme(effective, normalized);
+    const label = normalized === 'system' ? 'Ikuti Sistem' : (normalized === 'light' ? 'Mode Terang' : 'Mode Gelap');
+    Toast.info(`Tema diubah ke: ${label}`);
   }
 
   _makeElementDraggable(element, handle) {
@@ -3314,19 +3347,18 @@ class MentariDashboard {
     }
   }
 
-  _openExtensionsPage() {
+  async _openExtensionsPage() {
     if (!Storage.isContextValid()) {
       Toast.warning('Context ekstensi baru dimuat ulang. Buka chrome://extensions/ dari tab baru.');
       return;
     }
-    chrome.runtime.sendMessage({ action: 'openExtensionsPage' }, (res) => {
-      if (chrome.runtime?.lastError || !res?.success) {
-        Toast.info('Silakan buka chrome://extensions/ di tab baru untuk reload ekstensi.');
-      }
-    });
+    const res = await Storage.sendMessage({ action: 'openExtensionsPage' }, null);
+    if (!res?.success) {
+      Toast.info('Silakan buka chrome://extensions/ di tab baru untuk reload ekstensi.');
+    }
   }
 
-  _checkForExtensionUpdate(force = false, silent = false) {
+  async _checkForExtensionUpdate(force = false, silent = false) {
     if (!Storage.isContextValid()) return;
     const btnCheck = this.shadow?.getElementById('btn-check-update');
     if (btnCheck && !silent) {
@@ -3334,38 +3366,37 @@ class MentariDashboard {
       btnCheck.textContent = 'Memeriksa...';
     }
 
-    chrome.runtime.sendMessage({ action: 'checkExtensionUpdate', force }, (res) => {
-      if (btnCheck && !silent) {
-        btnCheck.disabled = false;
-        btnCheck.textContent = 'Periksa Pembaruan';
-      }
-      if (chrome.runtime?.lastError || !res) {
-        if (!silent) Toast.warning('Gagal memeriksa pembaruan ekstensi.');
-        return;
-      }
+    const res = await Storage.sendMessage({ action: 'checkExtensionUpdate', force }, null);
+    if (btnCheck && !silent) {
+      btnCheck.disabled = false;
+      btnCheck.textContent = 'Periksa Pembaruan';
+    }
+    if (!res) {
+      if (!silent) Toast.warning('Gagal memeriksa pembaruan ekstensi.');
+      return;
+    }
 
-      this._updateInfo = res;
-      this._renderUpdatePanel();
-      this._renderTopBanners();
+    this._updateInfo = res;
+    this._renderUpdatePanel();
+    this._renderTopBanners();
 
-      if (res.hasUpdate && silent && !this._shownUpdateToast) {
-        this._shownUpdateToast = true;
-        Toast.show({
-          title: 'Pembaruan Tersedia',
-          message: `Mentari Mod v${res.latestVersion} tersedia. Buka Pengaturan untuk unduh ZIP.`,
-          type: 'info',
-          duration: 6000
-        });
-      } else if (!silent) {
-        if (!res.success) {
-          Toast.warning(res.error || 'Gagal menghubungi GitHub.');
-        } else if (res.hasUpdate) {
-          Toast.success(`Pembaruan v${res.latestVersion} tersedia!`);
-        } else {
-          Toast.info(`Ekstensi sudah versi terbaru (v${res.currentVersion}).`);
-        }
+    if (res.hasUpdate && silent && !this._shownUpdateToast) {
+      this._shownUpdateToast = true;
+      Toast.show({
+        title: 'Pembaruan Tersedia',
+        message: `Mentari Mod v${res.latestVersion} tersedia. Buka Pengaturan untuk unduh ZIP.`,
+        type: 'info',
+        duration: 6000
+      });
+    } else if (!silent) {
+      if (!res.success) {
+        Toast.warning(res.error || 'Gagal menghubungi GitHub.');
+      } else if (res.hasUpdate) {
+        Toast.success(`Pembaruan v${res.latestVersion} tersedia!`);
+      } else {
+        Toast.info(`Ekstensi sudah versi terbaru (v${res.currentVersion}).`);
       }
-    });
+    }
   }
 
   _renderUpdatePanel() {
@@ -4897,14 +4928,12 @@ class MentariDashboard {
 
       const prompt = `TATA ULANG STRUKTUR TEKS TUGAS FORUM DISKUSI BERIKUT MENJADI HTML BERSTRUKTUR RAPI.\n\nATURAN MUTLAK:\n1. DILARANG MENGUBAH, MENAMBAH, ATAU MENGURANGI KATA-KATA DAN ISI SOAL ASLI DARI DOSEN (ZERO HALLUCINATION).\n2. Pertahankan seluruh instruksi, pertanyaan, batasan, dan angka bobot penilaian persis seperti aslinya.\n3. Gunakan tag heading <h3> atau <h4> untuk judul bagian (seperti Pengantar Materi, Instruksi Tugas, Pertanyaan Diskusi, Kriteria Penilaian).\n4. Gunakan <ol> dan <li> untuk daftar pertanyaan/langkah berurutan, dan <ul><li> untuk poin-poin/bullet.\n5. Jika ada tabel atau kriteria penilaian berbobot/skor, susun menjadi tabel HTML <table><thead><tr><th>...</th></tr></thead><tbody><tr><td>...</td></tr></tbody></table> yang rapi.\n6. HANYA kembalikan raw HTML valid. JANGAN gunakan markdown code block (\`\`\`html ... \`\`\`), JANGAN ada teks pengantar atau penutup apapun.\n\nTEKS ASLI DARI DOSEN:\n${rawText}`;
 
-      const response = await new Promise((resolve) => {
-        chrome.runtime.sendMessage({
-          action: 'generateGeminiContent',
-          prompt,
-          systemInstruction,
-          model: model || DEFAULT_FREE_MODEL
-        }, resolve);
-      });
+      const response = await Storage.sendMessage({
+        action: 'generateGeminiContent',
+        prompt,
+        systemInstruction,
+        model: model || DEFAULT_FREE_MODEL
+      }, null);
 
       if (response && response.success && response.text) {
         let polished = response.text.trim();

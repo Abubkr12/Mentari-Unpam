@@ -73,10 +73,11 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     case 'getAvailableModels':
       chrome.storage.local.get(['available_models', 'gemini_model'], (data) => {
         const storedModels = Array.isArray(data.available_models) ? data.available_models : [];
-        const hasValidList = storedModels.some(m => m.id === 'gemini-4-hydrogen');
+        const hasValidList = storedModels.some(m => m.id === 'gemini-helium')
+          && storedModels.some(m => m.id === DEFAULT_FREE_MODEL);
         const resolvedModel = ACTIVE_FREE_MODEL_IDS.includes(data.gemini_model)
           ? data.gemini_model
-          : 'gemini-4-hydrogen';
+          : DEFAULT_FREE_MODEL;
         sendResponse({
           models: hasValidList ? storedModels : GEMINI_MODELS_DEFAULT,
           activeModel: resolvedModel
@@ -342,7 +343,7 @@ async function handleGetModelTelemetry() {
   ]);
   const activeModel = ACTIVE_FREE_MODEL_IDS.includes(store.gemini_model)
     ? store.gemini_model
-    : 'gemini-4-hydrogen';
+    : DEFAULT_FREE_MODEL;
   const hasKey = Boolean(store.geminiApiKey || (Array.isArray(store.geminiApiKeys) && store.geminiApiKeys.length > 0));
   return {
     models: GEMINI_MODELS_DEFAULT,
@@ -396,35 +397,24 @@ async function handleCheckModelsHealth() {
 }
 
 /**
- * Resolusi model ID ke model endpoint resmi Google Gemini API Free Tier (v1beta)
- * Aktif & Free of charge per Google AI Studio (Nov 2026):
- * - gemini-4-hydrogen (Rekomendasi Utama Gen-4 Free Tier)
- * - gemini-3.8-flash, gemini-3.6-flash, gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-3-flash-preview
- * Model deprecated/alias lama dipetakan secara transparan ke penerus aktifnya.
+ * Resolusi model ID ke endpoint aktif Gemini API Free Tier (Des 2026).
  */
 function resolveUpstreamModel(modelId) {
-  if (!modelId) return 'gemini-4-hydrogen';
+  if (!modelId) return DEFAULT_FREE_MODEL;
 
-  const activeFreeModels = [
-    'gemini-4-hydrogen',
-    'gemini-3.8-flash',
-    'gemini-3.6-flash',
-    'gemini-3.5-flash-lite',
-    'gemini-3.1-flash-lite',
-    'gemini-3-flash-preview'
-  ];
-  if (activeFreeModels.includes(modelId)) {
+  if (ACTIVE_FREE_MODEL_IDS.includes(modelId)) {
     return modelId;
   }
 
   // Migrasi transparan model deprecated / alias lama
+  if (modelId === 'gemini-4-argon') return 'gemini-helium';
   if (modelId === 'gemini-2.5-flash') return 'gemini-3.8-flash';
   if (modelId === 'gemini-2.5-flash-lite') return 'gemini-3.5-flash-lite';
   if (modelId === 'gemini-3-flash') return 'gemini-3-flash-preview';
   if (modelId === 'gemini-3.5-flash') return 'gemini-3.6-flash';
   if (modelId === 'gemini-3.7-flash') return 'gemini-3.8-flash';
 
-  return 'gemini-4-hydrogen';
+  return DEFAULT_FREE_MODEL;
 }
 
 /**
@@ -630,7 +620,7 @@ async function handleGenerateContent({ prompt, systemInstruction = '', model = n
   let fallbackLastError = '';
   if (allowCrossModelFallback && primaryAttempt.canFallback) {
     // Prefer higher-RPD siblings first and exclude low-RPD gemini-3.8-flash unless explicitly opted in.
-    const fallbackCandidates = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.6-flash']
+    const fallbackCandidates = ['gemini-3.5-flash-lite', 'gemini-helium', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-3.6-flash']
       .filter(m => m !== targetEngineModel)
       .slice(0, 2);
 

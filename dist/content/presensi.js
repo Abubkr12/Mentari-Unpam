@@ -1,11 +1,35 @@
 (() => {
   // src/utils/models.js
+  var DEFAULT_FREE_MODEL = "gemini-3.5-flash-lite";
+  var THINKING_LEVEL_META = {
+    minimal: { id: "minimal", label: "Minimal (Tercepat)", shortLabel: "Minimal", timeoutMs: 18e3 },
+    low: { id: "low", label: "Low (Cepat & Hemat)", shortLabel: "Low", timeoutMs: 18e3 },
+    medium: { id: "medium", label: "Medium (Seimbang)", shortLabel: "Medium", timeoutMs: 26e3 },
+    high: { id: "high", label: "High (Mendalam / Lebih Lama)", shortLabel: "High", timeoutMs: 36e3 },
+    xhigh: { id: "xhigh", label: "XHigh (Maksimal / Paling Lama)", shortLabel: "XHigh", timeoutMs: 45e3 }
+  };
   var ACTIVE_FREE_MODELS = [
+    {
+      id: "gemini-3.5-flash-lite",
+      name: "Gemini 3.5 Flash-Lite",
+      label: "Gemini 3.5 Flash-Lite (Rekomendasi Utama - Kuota Tinggi)",
+      desc: "Model ringan untuk eksekusi berulang dengan kuota harian tinggi di Free Tier",
+      thinkingLevels: ["minimal", "low", "medium", "high"],
+      defaultThinkingLevel: "minimal"
+    },
+    {
+      id: "gemini-helium",
+      name: "Gemini Helium",
+      label: "Gemini Helium (Baru Gen-4 - Cepat & 5 Level Effort)",
+      desc: "Generasi 4 terbaru gratis di AI Studio, konteks 1M token, mendukung 5 level effort dari minimal sampai xhigh",
+      thinkingLevels: ["minimal", "low", "medium", "high", "xhigh"],
+      defaultThinkingLevel: "low"
+    },
     {
       id: "gemini-4-hydrogen",
       name: "Gemini 4 Hydrogen",
-      label: "Gemini 4 Hydrogen (Terbaru - Rekomendasi Free Tier)",
-      desc: "Generasi 4 terbaru gratis di AI Studio, konteks 1M token, akurasi & kecepatan tinggi",
+      label: "Gemini 4 Hydrogen (Gen-4 Seimbang)",
+      desc: "Generasi 4 gratis di AI Studio, konteks 1M token, akurasi dan kecepatan seimbang",
       thinkingLevels: ["low", "medium", "high", "xhigh"],
       defaultThinkingLevel: "low"
     },
@@ -22,14 +46,6 @@
       name: "Gemini 3.6 Flash",
       label: "Gemini 3.6 Flash (Seimbang)",
       desc: "Seimbang antara kecepatan respon dan pemahaman teks",
-      thinkingLevels: ["minimal", "low", "medium", "high"],
-      defaultThinkingLevel: "minimal"
-    },
-    {
-      id: "gemini-3.5-flash-lite",
-      name: "Gemini 3.5 Flash-Lite",
-      label: "Gemini 3.5 Flash-Lite (Kuota Tinggi)",
-      desc: "Model ringan untuk eksekusi berulang dengan kuota harian tinggi",
       thinkingLevels: ["minimal", "low", "medium", "high"],
       defaultThinkingLevel: "minimal"
     },
@@ -51,6 +67,26 @@
     }
   ];
   var VALID_FREE_MODEL_IDS = ACTIVE_FREE_MODELS.map((m) => m.id);
+  function getModelMeta(modelId) {
+    return ACTIVE_FREE_MODELS.find((m) => m.id === modelId) || ACTIVE_FREE_MODELS[0];
+  }
+  function getSupportedThinkingLevels(modelId) {
+    return getModelMeta(modelId).thinkingLevels || ["low", "medium", "high"];
+  }
+  function resolveThinkingLevelForModel(modelId, requestedLevel = null) {
+    const meta = getModelMeta(modelId);
+    const allowed = meta.thinkingLevels || ["low"];
+    if (requestedLevel && allowed.includes(requestedLevel)) {
+      return requestedLevel;
+    }
+    if (requestedLevel === "minimal" && allowed.includes("low")) {
+      return "low";
+    }
+    if (requestedLevel === "xhigh" && allowed.includes("high")) {
+      return "high";
+    }
+    return meta.defaultThinkingLevel || allowed[0];
+  }
 
   // src/utils/storage.js
   var Storage = {
@@ -63,6 +99,46 @@
       } catch {
         return false;
       }
+    },
+    /**
+     * Wrapper aman untuk chrome.runtime.sendMessage agar kebal terhadap "Extension context invalidated"
+     */
+    async sendMessage(payload, fallback = null) {
+      return new Promise((resolve) => {
+        try {
+          if (!this.isContextValid() || !chrome.runtime?.sendMessage) {
+            resolve(fallback);
+            return;
+          }
+          chrome.runtime.sendMessage(payload, (response) => {
+            try {
+              if (chrome.runtime?.lastError) {
+                resolve(fallback);
+                return;
+              }
+            } catch {
+              resolve(fallback);
+              return;
+            }
+            resolve(response !== void 0 ? response : fallback);
+          });
+        } catch {
+          resolve(fallback);
+        }
+      });
+    },
+    /**
+     * Wrapper aman untuk chrome.storage.onChanged.addListener
+     */
+    onChanged(listener) {
+      try {
+        if (this.isContextValid() && chrome.storage?.onChanged?.addListener) {
+          chrome.storage.onChanged.addListener(listener);
+          return true;
+        }
+      } catch {
+      }
+      return false;
     },
     /**
      * Mengambil satu atau beberapa nilai dari chrome.storage.local
@@ -100,6 +176,10 @@
         try {
           if (this.isContextValid() && chrome.storage && chrome.storage.local) {
             chrome.storage.local.set(items, () => {
+              try {
+                void chrome.runtime?.lastError;
+              } catch {
+              }
               resolve(true);
             });
           } else {
@@ -119,7 +199,13 @@
       return new Promise((resolve) => {
         try {
           if (this.isContextValid() && chrome.storage && chrome.storage.local) {
-            chrome.storage.local.remove(keys, () => resolve(true));
+            chrome.storage.local.remove(keys, () => {
+              try {
+                void chrome.runtime?.lastError;
+              } catch {
+              }
+              resolve(true);
+            });
           } else {
             const keyList = Array.isArray(keys) ? keys : [keys];
             keyList.forEach((k) => {
@@ -732,24 +818,33 @@
       }
       return "light";
     },
-    async getEffectiveTheme() {
+    async getThemePreference() {
       try {
         const res = await Storage.get("mentari_theme", { mentari_theme: null });
         const saved = res?.mentari_theme;
-        if (saved === "light" || saved === "dark") {
-          return saved;
-        }
+        if (saved === "light" || saved === "dark") return saved;
       } catch {
       }
-      return this.detectSystemTheme();
+      return "system";
+    },
+    async getEffectiveTheme() {
+      const pref = await this.getThemePreference();
+      return pref === "system" ? this.detectSystemTheme() : pref;
+    },
+    async setThemePreference(pref) {
+      const normalized = pref === "light" || pref === "dark" ? pref : "system";
+      await Storage.set({ mentari_theme: normalized });
+      const effective = normalized === "system" ? this.detectSystemTheme() : normalized;
+      try {
+        window.dispatchEvent(new CustomEvent("mentari-theme-changed", {
+          detail: { theme: effective, preference: normalized }
+        }));
+      } catch {
+      }
+      return effective;
     },
     async setManualTheme(theme) {
-      if (theme !== "light" && theme !== "dark") return;
-      await Storage.set({ mentari_theme: theme });
-      try {
-        window.dispatchEvent(new CustomEvent("mentari-theme-changed", { detail: { theme } }));
-      } catch {
-      }
+      return this.setThemePreference(theme);
     },
     watchTheme(callback) {
       if (typeof callback !== "function") return;
@@ -757,9 +852,9 @@
         if (typeof window !== "undefined" && window.matchMedia) {
           const mq = window.matchMedia("(prefers-color-scheme: dark)");
           const onMediaChange = async () => {
-            const res = await Storage.get("mentari_theme", { mentari_theme: null });
-            if (!res?.mentari_theme) {
-              callback(this.detectSystemTheme());
+            const pref = await this.getThemePreference();
+            if (pref === "system") {
+              callback(this.detectSystemTheme(), "system");
             }
           };
           if (mq.addEventListener) mq.addEventListener("change", onMediaChange);
@@ -769,20 +864,19 @@
       }
       try {
         window.addEventListener("mentari-theme-changed", (e) => {
-          if (e.detail?.theme) callback(e.detail.theme);
+          if (e.detail?.theme) {
+            callback(e.detail.theme, e.detail.preference || e.detail.theme);
+          }
         });
       } catch {
       }
-      try {
-        if (Storage.isContextValid() && chrome.storage?.onChanged) {
-          chrome.storage.onChanged.addListener((changes, area) => {
-            if (area === "local" && changes.mentari_theme?.newValue) {
-              callback(changes.mentari_theme.newValue);
-            }
-          });
-        }
-      } catch {
-      }
+      Storage.onChanged((changes, area) => {
+        if (area !== "local" || !changes.mentari_theme) return;
+        const raw = changes.mentari_theme.newValue;
+        const pref = raw === "light" || raw === "dark" ? raw : "system";
+        const effective = pref === "system" ? this.detectSystemTheme() : pref;
+        callback(effective, pref);
+      });
     }
   };
   function getBrandSvgMarkup(size = 20) {
@@ -989,23 +1083,754 @@
   };
   var Toast = new ToastManager();
 
+  // src/utils/course-parser.js
+  var MATERIAL_TYPE_LABELS = {
+    POWER_POINT: "Power Point",
+    BUKU_ISBN: "Buku ISBN",
+    VIDEO_AJAR: "Video Ajar",
+    ARTIKEL_RISET: "Artikel Riset",
+    MATERI_LAINNYA: "Materi Lainnya",
+    PENUGASAN_TERSTRUKTUR: "Penugasan"
+  };
+  var MATERIAL_TEMPLATES = new Set(Object.keys(MATERIAL_TYPE_LABELS));
+  function escapeHtml(value) {
+    if (value === null || value === void 0) return "";
+    return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+
+  // src/utils/settings-panel.js
+  function getSettingsPanelCss() {
+    return `
+    .mm-set-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .mm-set-item {
+      background: #1c1f26;
+      border: 1px solid #2e3440;
+      border-radius: 10px;
+      padding: 12px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .mm-set-item.mm-set-col {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 10px;
+    }
+    .mm-set-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+      width: 100%;
+    }
+    .mm-set-info {
+      flex: 1;
+      min-width: 180px;
+    }
+    .mm-set-info h4 {
+      font-size: 13px;
+      font-weight: 700;
+      color: #f8fafc;
+      margin-bottom: 2px;
+    }
+    .mm-set-info p {
+      font-size: 11.5px;
+      color: #a1aebf;
+      line-height: 1.45;
+    }
+    .mm-set-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .mm-set-select,
+    .mm-set-input {
+      background: #14161a;
+      border: 1px solid #3c4454;
+      color: #f8fafc;
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 12px;
+      font-family: inherit;
+      min-width: 190px;
+    }
+    .mm-set-select {
+      cursor: pointer;
+    }
+    .mm-set-input {
+      min-width: 220px;
+    }
+    .mm-set-btn {
+      background: #14161a;
+      border: 1px solid #3c4454;
+      color: #f8fafc;
+      border-radius: 8px;
+      padding: 7px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      text-decoration: none;
+      transition: background-color 0.14s ease, border-color 0.14s ease;
+    }
+    .mm-set-btn:hover {
+      background: #262b35;
+      border-color: #64748b;
+    }
+    .mm-set-btn:active {
+      background: #2e3440;
+    }
+    .mm-set-btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    .mm-set-btn.mm-set-primary {
+      background: #1e3a8a;
+      border-color: #1e3a8a;
+      color: #ffffff;
+    }
+    .mm-set-btn.mm-set-primary:hover {
+      background: #1e40af;
+      border-color: #1e40af;
+    }
+    .mm-set-btn.mm-set-sm {
+      padding: 5px 9px;
+      font-size: 11px;
+    }
+    .mm-set-checkbox {
+      width: 18px;
+      height: 18px;
+      cursor: pointer;
+      accent-color: #1e3a8a;
+    }
+    .mm-set-status-trigger {
+      width: 100%;
+      background: #14161a;
+      border: 1px solid #2e3440;
+      border-radius: 8px;
+      padding: 8px 10px;
+      color: #f8fafc;
+      font-size: 11.5px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      cursor: pointer;
+      text-align: left;
+    }
+    .mm-set-status-trigger:hover {
+      border-color: #64748b;
+    }
+    .mm-set-status-panel {
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+      padding-top: 4px;
+    }
+    .mm-set-status-panel.open {
+      display: flex;
+    }
+    .mm-set-status-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .mm-set-note {
+      font-size: 11px;
+      color: #a1aebf;
+    }
+    .mm-set-note a {
+      color: #fbbf24;
+      text-decoration: underline;
+    }
+    .mm-set-status-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .mm-set-model-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 10px;
+      background: #14161a;
+      border: 1px solid #2e3440;
+      border-radius: 8px;
+      font-size: 11.5px;
+    }
+    .mm-set-model-row.is-active {
+      border-color: #f59e0b;
+    }
+    .mm-set-model-name {
+      font-weight: 700;
+      color: #f8fafc;
+    }
+    .mm-set-model-metrics {
+      color: #a1aebf;
+      font-size: 11px;
+      margin-top: 2px;
+    }
+    .mm-set-badge {
+      padding: 3px 7px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 700;
+      white-space: nowrap;
+      border: 1px solid #3c4454;
+      color: #e2e8f0;
+      background: #1c1f26;
+    }
+    .mm-set-badge.ready {
+      color: #6ee7b7;
+      border-color: #065f46;
+      background: #06281e;
+    }
+    .mm-set-badge.limited,
+    .mm-set-badge.unconfigured {
+      color: #fde68a;
+      border-color: #92400e;
+      background: #2c1b05;
+    }
+    .mm-set-badge.exhausted {
+      color: #fca5a5;
+      border-color: #7f1d1d;
+      background: #2b0d0d;
+    }
+    .mm-set-update-card {
+      background: #1c1f26;
+      border: 1px solid #2e3440;
+      border-radius: 10px;
+      padding: 12px 14px;
+      font-size: 12px;
+      color: #cbd5e1;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      line-height: 1.45;
+    }
+    .mm-set-update-card.has-update {
+      border-color: #059669;
+      background: #08261d;
+      color: #d1fae5;
+    }
+    .mm-set-update-notes {
+      background: #14161a;
+      border: 1px solid #2e3440;
+      border-radius: 8px;
+      padding: 8px 10px;
+      max-height: 130px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      font-size: 11px;
+      color: #e2e8f0;
+    }
+    .mm-set-actions-row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .mm-set-chevron {
+      transition: transform 0.14s ease;
+      flex-shrink: 0;
+    }
+    .mm-set-status-trigger[aria-expanded="true"] .mm-set-chevron {
+      transform: rotate(180deg);
+    }
+
+    /* Light theme overrides */
+    .modal.theme-light .mm-set-item,
+    .modal.theme-light .mm-set-update-card {
+      background: #f8fafc;
+      border-color: #cbd5e1;
+      color: #0f172a;
+    }
+    .modal.theme-light .mm-set-update-card.has-update {
+      background: #ecfdf5;
+      border-color: #6ee7b7;
+      color: #065f46;
+    }
+    .modal.theme-light .mm-set-update-notes,
+    .modal.theme-light .mm-set-model-row {
+      background: #ffffff;
+      border-color: #cbd5e1;
+      color: #0f172a;
+    }
+    .modal.theme-light .mm-set-model-row.is-active {
+      border-color: #b45309;
+    }
+    .modal.theme-light .mm-set-info h4,
+    .modal.theme-light .mm-set-model-name {
+      color: #0f172a;
+    }
+    .modal.theme-light .mm-set-info p,
+    .modal.theme-light .mm-set-note,
+    .modal.theme-light .mm-set-model-metrics {
+      color: #475569;
+    }
+    .modal.theme-light .mm-set-note a {
+      color: #1e3a8a;
+    }
+    .modal.theme-light .mm-set-select,
+    .modal.theme-light .mm-set-input,
+    .modal.theme-light .mm-set-btn,
+    .modal.theme-light .mm-set-status-trigger {
+      background: #ffffff;
+      border-color: #cbd5e1;
+      color: #0f172a;
+    }
+    .modal.theme-light .mm-set-btn:hover,
+    .modal.theme-light .mm-set-status-trigger:hover {
+      background: #f1f5f9;
+      border-color: #1e3a8a;
+    }
+    .modal.theme-light .mm-set-btn.mm-set-primary {
+      background: #1e3a8a;
+      border-color: #1e3a8a;
+      color: #ffffff;
+    }
+    .modal.theme-light .mm-set-btn.mm-set-primary:hover {
+      background: #1e40af;
+      border-color: #1e40af;
+    }
+    .modal.theme-light .mm-set-badge {
+      background: #f1f5f9;
+      border-color: #cbd5e1;
+      color: #0f172a;
+    }
+    .modal.theme-light .mm-set-badge.ready {
+      background: #ecfdf5;
+      border-color: #6ee7b7;
+      color: #065f46;
+    }
+    .modal.theme-light .mm-set-badge.limited,
+    .modal.theme-light .mm-set-badge.unconfigured {
+      background: #fffbeb;
+      border-color: #fcd34d;
+      color: #92400e;
+    }
+    .modal.theme-light .mm-set-badge.exhausted {
+      background: #fef2f2;
+      border-color: #fca5a5;
+      color: #991b1b;
+    }
+  `;
+  }
+  function renderSettingsPanelHtml() {
+    const modelOptions = ACTIVE_FREE_MODELS.map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label)}</option>`).join("");
+    return `
+    <div class="mm-set-wrap">
+      <div class="mm-set-item mm-set-col">
+        <div class="mm-set-row">
+          <div class="mm-set-info">
+            <h4>Model Gemini AI Default</h4>
+            <p>Berlaku sinkron untuk Kuesioner KHS My UNPAM dan seluruh fitur AI di Mentari LMS.</p>
+          </div>
+          <div class="mm-set-controls">
+            <select id="mm-set-model" class="mm-set-select" aria-label="Model Gemini AI Default">${modelOptions}</select>
+            <select id="mm-set-thinking" class="mm-set-select" aria-label="Effort atau Thinking Level"></select>
+          </div>
+        </div>
+        <button class="mm-set-status-trigger" id="mm-set-btn-model-status" type="button" aria-expanded="false" aria-controls="mm-set-model-status-panel">
+          <span id="mm-set-model-status-summary">Status &amp; kuota lokal model AI</span>
+          <svg class="mm-set-chevron" width="14" height="14" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
+        <div class="mm-set-status-panel" id="mm-set-model-status-panel">
+          <div class="mm-set-status-toolbar">
+            <span class="mm-set-note">Pemakaian lokal dicatat ekstensi. <a href="https://aistudio.google.com/rate-limit" target="_blank" rel="noopener noreferrer">Cek Kuota AI Studio</a></span>
+            <button class="mm-set-btn mm-set-sm" id="mm-set-btn-check-health" type="button">Cek Koneksi API</button>
+          </div>
+          <div class="mm-set-status-list" id="mm-set-model-status-list"></div>
+        </div>
+      </div>
+
+      <div class="mm-set-item">
+        <div class="mm-set-info">
+          <h4>Konfigurasi Gemini API Key</h4>
+          <p id="mm-set-apikey-summary">Atur atau kelola pool API Key Gemini (format AQ. atau AIza...).</p>
+        </div>
+        <button class="mm-set-btn mm-set-primary" id="mm-set-btn-apikey" type="button">Atur API Key</button>
+      </div>
+
+      <div class="mm-set-item">
+        <div class="mm-set-info">
+          <h4>Tema Tampilan Ekstensi</h4>
+          <p>Ikuti preferensi sistem atau kunci ke Mode Terang / Mode Gelap di Mentari dan My UNPAM.</p>
+        </div>
+        <select id="mm-set-theme" class="mm-set-select" aria-label="Tema Tampilan Ekstensi">
+          <option value="system">Ikuti Sistem (Otomatis)</option>
+          <option value="light">Mode Terang</option>
+          <option value="dark">Mode Gelap</option>
+        </select>
+      </div>
+
+      <div class="mm-set-item">
+        <div class="mm-set-info">
+          <h4>Otomatisasi Selesai Kuis</h4>
+          <p>Otomatis mengonfirmasi submit selesai kuis Mentari setelah seluruh soal terjawab.</p>
+        </div>
+        <input class="mm-set-checkbox" type="checkbox" id="mm-set-auto-finish" aria-label="Otomatisasi Selesai Kuis">
+      </div>
+
+      <div class="mm-set-item">
+        <div class="mm-set-info">
+          <h4>Fallback Otomatis Model Cadangan</h4>
+          <p>Matikan agar kuota model lain tidak terpakai saat model pilihan sibuk atau timeout.</p>
+        </div>
+        <input class="mm-set-checkbox" type="checkbox" id="mm-set-auto-fallback" aria-label="Fallback Otomatis Model Cadangan">
+      </div>
+
+      <div class="mm-set-item">
+        <div class="mm-set-info">
+          <h4>Program Studi (Kop Lembar Jawaban)</h4>
+          <p>Kosongkan agar otomatis mengikuti data dari akun Mentari.</p>
+        </div>
+        <input class="mm-set-input" type="text" id="mm-set-prodi" placeholder="Otomatis dari Mentari" aria-label="Program Studi untuk kop lembar jawaban">
+      </div>
+
+      <div class="mm-set-item">
+        <div class="mm-set-info">
+          <h4>Cek Pembaruan Otomatis (GitHub)</h4>
+          <p>Periksa rilis terbaru saat membuka Mentari dengan jeda cache 6 jam.</p>
+        </div>
+        <input class="mm-set-checkbox" type="checkbox" id="mm-set-auto-update" aria-label="Cek Pembaruan Otomatis">
+      </div>
+
+      <div class="mm-set-item">
+        <div class="mm-set-info">
+          <h4>Pembaruan Ekstensi</h4>
+          <p id="mm-set-version-label">Versi terpasang</p>
+        </div>
+        <button class="mm-set-btn" id="mm-set-btn-check-update" type="button">Periksa Pembaruan</button>
+      </div>
+
+      <div class="mm-set-update-card" id="mm-set-update-box">
+        <div>Status pembaruan belum diperiksa. Klik <b>Periksa Pembaruan</b> untuk mengecek rilis GitHub.</div>
+      </div>
+    </div>
+  `;
+  }
+  function mountSettingsPanel(rootEl, { onOpenApiKey } = {}) {
+    if (!rootEl) return null;
+    const selModel = rootEl.querySelector("#mm-set-model");
+    const selThinking = rootEl.querySelector("#mm-set-thinking");
+    const selTheme = rootEl.querySelector("#mm-set-theme");
+    const chkAutoFinish = rootEl.querySelector("#mm-set-auto-finish");
+    const chkAutoFallback = rootEl.querySelector("#mm-set-auto-fallback");
+    const inpProdi = rootEl.querySelector("#mm-set-prodi");
+    const chkAutoUpdate = rootEl.querySelector("#mm-set-auto-update");
+    const btnApiKey = rootEl.querySelector("#mm-set-btn-apikey");
+    const apiKeySummary = rootEl.querySelector("#mm-set-apikey-summary");
+    const btnStatusToggle = rootEl.querySelector("#mm-set-btn-model-status");
+    const statusPanel = rootEl.querySelector("#mm-set-model-status-panel");
+    const statusSummary = rootEl.querySelector("#mm-set-model-status-summary");
+    const statusList = rootEl.querySelector("#mm-set-model-status-list");
+    const btnCheckHealth = rootEl.querySelector("#mm-set-btn-check-health");
+    const versionLabel = rootEl.querySelector("#mm-set-version-label");
+    const btnCheckUpdate = rootEl.querySelector("#mm-set-btn-check-update");
+    const updateBox = rootEl.querySelector("#mm-set-update-box");
+    const renderThinking = (modelId, preferred = null) => {
+      if (!selThinking) return "low";
+      const supported = getSupportedThinkingLevels(modelId);
+      const resolved = resolveThinkingLevelForModel(modelId, preferred);
+      selThinking.innerHTML = supported.map((lvl) => `<option value="${escapeHtml(lvl)}">${escapeHtml(THINKING_LEVEL_META[lvl]?.label || lvl)}</option>`).join("");
+      selThinking.value = resolved;
+      return resolved;
+    };
+    const renderApiKeySummary = async () => {
+      if (!apiKeySummary) return;
+      const res = await Storage.sendMessage({ action: "getGeminiApiKeys" }, null);
+      const count = Array.isArray(res?.keys) ? res.keys.length : 0;
+      apiKeySummary.textContent = count > 0 ? `${count} API Key Gemini tersimpan di pool lokal (sinkron dengan Mentari).` : "Belum ada API Key Gemini tersimpan. Tambahkan untuk memakai Mode AI.";
+    };
+    const renderModelStatus = async () => {
+      if (!statusList) return;
+      const res = await Storage.sendMessage({ action: "getModelTelemetry" }, null);
+      if (!res) return;
+      const { models = ACTIVE_FREE_MODELS, activeModel = DEFAULT_FREE_MODEL, hasKey = false, telemetry } = res;
+      const modelStats = telemetry?.models || {};
+      const activeStats = modelStats[activeModel];
+      if (statusSummary) {
+        if (!hasKey) {
+          statusSummary.textContent = "API Key belum dipasang: klik Atur API Key terlebih dulu";
+        } else if (activeStats?.status === "daily_exhausted") {
+          statusSummary.textContent = `Model aktif (${activeModel}) kena limit harian`;
+        } else if (activeStats?.status === "rate_limited") {
+          const secLeft = Math.max(1, Math.ceil((activeStats.cooldownUntil - Date.now()) / 1e3));
+          statusSummary.textContent = `Model aktif cooldown ${secLeft} detik`;
+        } else {
+          const todayReqs = Object.values(modelStats).reduce((s, m) => s + (m.requestsToday || 0), 0);
+          statusSummary.textContent = `${models.length} model Free Tier aktif, ${todayReqs} request lokal hari ini`;
+        }
+      }
+      statusList.innerHTML = "";
+      models.forEach((m) => {
+        const st = modelStats[m.id] || {};
+        const isActive = m.id === activeModel;
+        const rpmNow = Array.isArray(st.recentTimestamps) ? st.recentTimestamps.length : 0;
+        const reqToday = st.requestsToday || 0;
+        const tokToday = st.tokensToday || 0;
+        let badgeClass = "ready";
+        let badgeText = "Siap";
+        if (!hasKey) {
+          badgeClass = "unconfigured";
+          badgeText = "Butuh Key";
+        } else if (st.status === "daily_exhausted") {
+          badgeClass = "exhausted";
+          badgeText = "Limit Harian";
+        } else if (st.status === "rate_limited" && st.cooldownUntil > Date.now()) {
+          const secLeft = Math.max(1, Math.ceil((st.cooldownUntil - Date.now()) / 1e3));
+          badgeClass = "limited";
+          badgeText = `Cooldown ${secLeft}s`;
+        } else if (st.status === "unavailable") {
+          badgeClass = "exhausted";
+          badgeText = "404";
+        } else if (st.status === "error") {
+          badgeClass = "limited";
+          badgeText = "Gangguan";
+        }
+        const row = document.createElement("div");
+        row.className = `mm-set-model-row ${isActive ? "is-active" : ""}`;
+        row.innerHTML = `
+        <div>
+          <div class="mm-set-model-name">${escapeHtml(m.name)}${isActive ? " (Aktif)" : ""}</div>
+          <div class="mm-set-model-metrics">${reqToday} req hari ini, ${rpmNow} RPM, ${tokToday.toLocaleString("id-ID")} token</div>
+        </div>
+        <span class="mm-set-badge ${badgeClass}" title="${escapeHtml(st.lastError || "")}">${escapeHtml(badgeText)}</span>
+      `;
+        statusList.appendChild(row);
+      });
+    };
+    const renderUpdateBox = (info) => {
+      if (!updateBox) return;
+      if (!info) {
+        updateBox.classList.remove("has-update");
+        updateBox.innerHTML = "<div>Status pembaruan belum diperiksa. Klik <b>Periksa Pembaruan</b> untuk mengecek rilis GitHub.</div>";
+        return;
+      }
+      if (!info.success) {
+        updateBox.classList.remove("has-update");
+        updateBox.innerHTML = `<div>${escapeHtml(info.error || "Gagal memeriksa rilis terbaru.")}</div>`;
+        return;
+      }
+      if (info.hasUpdate) {
+        updateBox.classList.add("has-update");
+        const dlHref = escapeHtml(info.zipDownloadUrl || info.releaseUrl);
+        const dlLabel = info.zipFileName ? `Unduh ${escapeHtml(info.zipFileName)}` : "Buka Halaman Rilis";
+        const notesHtml = info.releaseNotes ? `<div class="mm-set-update-notes">${escapeHtml(info.releaseNotes)}</div>` : "";
+        updateBox.innerHTML = `
+        <div><b>Versi baru tersedia: v${escapeHtml(info.latestVersion)}</b> (Terpasang: v${escapeHtml(info.currentVersion)})</div>
+        ${notesHtml}
+        <div class="mm-set-actions-row">
+          <a class="mm-set-btn mm-set-primary" href="${dlHref}" target="_blank" rel="noopener noreferrer" download>${dlLabel}</a>
+          <button class="mm-set-btn" id="mm-set-btn-open-ext" type="button">Buka chrome://extensions</button>
+        </div>
+      `;
+        updateBox.querySelector("#mm-set-btn-open-ext")?.addEventListener("click", async () => {
+          const res = await Storage.sendMessage({ action: "openExtensionsPage" }, null);
+          if (!res?.success) {
+            Toast.info("Buka chrome://extensions/ di tab baru untuk reload ekstensi.");
+          }
+        });
+      } else {
+        updateBox.classList.remove("has-update");
+        const latestText = info.latestVersion ? `v${escapeHtml(info.latestVersion)}` : "terbaru";
+        const line = info.isAheadOfRemote ? `Versi terpasang v${escapeHtml(info.currentVersion)} lebih baru dari rilis GitHub (${latestText}).` : `Versi terpasang v${escapeHtml(info.currentVersion)} sudah terbaru (${latestText}).`;
+        updateBox.innerHTML = `
+        <div>${line}</div>
+        <div class="mm-set-actions-row">
+          <a class="mm-set-btn" href="${escapeHtml(info.releaseUrl || "https://github.com/Abubkr12/Mentari-Unpam/releases")}" target="_blank" rel="noopener noreferrer">Lihat Rilis GitHub</a>
+        </div>
+      `;
+      }
+    };
+    const syncFromStorage = async () => {
+      const data = await Storage.get([
+        "gemini_model",
+        "gemini_thinking_level",
+        "mentari_auto_finish_quiz",
+        "gemini_auto_fallback",
+        "mentari_student_prodi",
+        "mentari_auto_check_update"
+      ]);
+      const resolvedModel = data.gemini_model && VALID_FREE_MODEL_IDS.includes(data.gemini_model) ? data.gemini_model : DEFAULT_FREE_MODEL;
+      if (selModel) selModel.value = resolvedModel;
+      renderThinking(resolvedModel, data.gemini_thinking_level);
+      if (selTheme) selTheme.value = await ThemeHelper.getThemePreference();
+      if (chkAutoFinish) chkAutoFinish.checked = Boolean(data.mentari_auto_finish_quiz);
+      if (chkAutoFallback) chkAutoFallback.checked = data.gemini_auto_fallback === true;
+      if (inpProdi) inpProdi.value = String(data.mentari_student_prodi || "");
+      if (chkAutoUpdate) chkAutoUpdate.checked = data.mentari_auto_check_update !== false;
+      if (versionLabel) {
+        let ver = "2.3.0";
+        try {
+          if (Storage.isContextValid() && chrome.runtime?.getManifest) {
+            ver = chrome.runtime.getManifest().version || ver;
+          }
+        } catch {
+        }
+        versionLabel.textContent = `Versi terpasang: v${ver}`;
+      }
+      await renderApiKeySummary();
+      await renderModelStatus();
+    };
+    selModel?.addEventListener("change", () => {
+      const chosen = selModel.value;
+      if (!VALID_FREE_MODEL_IDS.includes(chosen)) return;
+      const nextLevel = renderThinking(chosen, selThinking?.value);
+      Storage.set({ gemini_model: chosen, gemini_thinking_level: nextLevel });
+      Toast.success(`Model Gemini diubah ke ${chosen} (${THINKING_LEVEL_META[nextLevel]?.shortLabel || nextLevel}).`);
+      renderModelStatus();
+    });
+    selThinking?.addEventListener("change", () => {
+      const modelId = selModel?.value || DEFAULT_FREE_MODEL;
+      const resolved = resolveThinkingLevelForModel(modelId, selThinking.value);
+      Storage.set({ gemini_thinking_level: resolved });
+      Toast.success(`Effort diubah ke ${THINKING_LEVEL_META[resolved]?.label || resolved}.`);
+    });
+    btnStatusToggle?.addEventListener("click", () => {
+      const opening = !statusPanel?.classList.contains("open");
+      statusPanel?.classList.toggle("open", opening);
+      btnStatusToggle.setAttribute("aria-expanded", opening ? "true" : "false");
+      if (opening) renderModelStatus();
+    });
+    btnCheckHealth?.addEventListener("click", async () => {
+      btnCheckHealth.disabled = true;
+      btnCheckHealth.textContent = "Memeriksa...";
+      const res = await Storage.sendMessage(
+        { action: "checkModelsHealth" },
+        { success: false, error: "Context ekstensi perlu dimuat ulang. Refresh halaman lalu coba lagi." }
+      );
+      btnCheckHealth.disabled = false;
+      btnCheckHealth.textContent = "Cek Koneksi API";
+      if (res?.success) {
+        Toast.success("Status koneksi model berhasil diperbarui.");
+        renderModelStatus();
+      } else {
+        Toast.warning(res?.error || "Gagal memeriksa koneksi Google API.");
+      }
+    });
+    btnApiKey?.addEventListener("click", () => {
+      if (typeof onOpenApiKey === "function") {
+        onOpenApiKey();
+      } else {
+        window.dispatchEvent(new CustomEvent("mentari-update-api-key"));
+      }
+    });
+    selTheme?.addEventListener("change", async () => {
+      const pref = selTheme.value;
+      await ThemeHelper.setThemePreference(pref);
+      const label = pref === "system" ? "Ikuti Sistem" : pref === "light" ? "Mode Terang" : "Mode Gelap";
+      Toast.info(`Tema diubah ke: ${label}`);
+    });
+    chkAutoFinish?.addEventListener("change", () => {
+      Storage.set({ mentari_auto_finish_quiz: chkAutoFinish.checked });
+      Toast.info(`Otomatis selesai kuis: ${chkAutoFinish.checked ? "Aktif" : "Nonaktif"}`);
+    });
+    chkAutoFallback?.addEventListener("change", () => {
+      Storage.set({ gemini_auto_fallback: chkAutoFallback.checked });
+      Toast.info(`Fallback model cadangan: ${chkAutoFallback.checked ? "Aktif" : "Nonaktif"}`);
+    });
+    let prodiTimer = null;
+    inpProdi?.addEventListener("input", () => {
+      clearTimeout(prodiTimer);
+      prodiTimer = setTimeout(() => {
+        Storage.set({ mentari_student_prodi: inpProdi.value.trim() });
+      }, 180);
+    });
+    chkAutoUpdate?.addEventListener("change", () => {
+      Storage.set({ mentari_auto_check_update: chkAutoUpdate.checked });
+      Toast.info(`Cek pembaruan otomatis: ${chkAutoUpdate.checked ? "Aktif" : "Nonaktif"}`);
+    });
+    btnCheckUpdate?.addEventListener("click", async () => {
+      btnCheckUpdate.disabled = true;
+      btnCheckUpdate.textContent = "Memeriksa...";
+      const res = await Storage.sendMessage({ action: "checkExtensionUpdate", force: true }, null);
+      btnCheckUpdate.disabled = false;
+      btnCheckUpdate.textContent = "Periksa Pembaruan";
+      if (!res) {
+        Toast.warning("Gagal memeriksa pembaruan ekstensi.");
+        return;
+      }
+      renderUpdateBox(res);
+      if (!res.success) {
+        Toast.warning(res.error || "Gagal menghubungi GitHub.");
+      } else if (res.hasUpdate) {
+        Toast.success(`Pembaruan v${res.latestVersion} tersedia.`);
+      } else {
+        Toast.info(`Ekstensi sudah terbaru (v${res.currentVersion}).`);
+      }
+    });
+    Storage.onChanged((changes, area) => {
+      if (area !== "local") return;
+      if (changes.gemini_model || changes.gemini_thinking_level) {
+        const nextModel = changes.gemini_model?.newValue && VALID_FREE_MODEL_IDS.includes(changes.gemini_model.newValue) ? changes.gemini_model.newValue : selModel?.value || DEFAULT_FREE_MODEL;
+        if (selModel && selModel.value !== nextModel) selModel.value = nextModel;
+        renderThinking(nextModel, changes.gemini_thinking_level?.newValue ?? selThinking?.value);
+        renderModelStatus();
+      }
+      if (changes.mentari_theme && selTheme) {
+        const raw = changes.mentari_theme.newValue;
+        const pref = raw === "light" || raw === "dark" ? raw : "system";
+        if (selTheme.value !== pref) selTheme.value = pref;
+      }
+      if (changes.mentari_auto_finish_quiz && chkAutoFinish) {
+        chkAutoFinish.checked = Boolean(changes.mentari_auto_finish_quiz.newValue);
+      }
+      if (changes.gemini_auto_fallback && chkAutoFallback) {
+        chkAutoFallback.checked = changes.gemini_auto_fallback.newValue === true;
+      }
+      if (changes.mentari_student_prodi && inpProdi) {
+        const next = String(changes.mentari_student_prodi.newValue || "");
+        if (inpProdi.value !== next) inpProdi.value = next;
+      }
+      if (changes.mentari_auto_check_update && chkAutoUpdate) {
+        chkAutoUpdate.checked = changes.mentari_auto_check_update.newValue !== false;
+      }
+      if (changes.geminiApiKey || changes.geminiApiKeys) {
+        renderApiKeySummary();
+        renderModelStatus();
+      }
+      if (changes.mentari_model_telemetry) {
+        renderModelStatus();
+      }
+    });
+    syncFromStorage();
+    return { refresh: syncFromStorage };
+  }
+
   // src/content/presensi.js
   var PresensiTracker = class {
     constructor() {
       this.host = null;
       this.shadow = null;
+      this.dockHost = null;
       this.dockShadow = null;
       this.coursesData = [];
       this.mentariCache = null;
       this.studentPhotoUrl = null;
+      this.activeHubTab = "presensi";
+      this.jadwalLoaded = false;
+      this.settingsController = null;
       this.currentTheme = ThemeHelper.detectSystemTheme();
       this._init();
     }
     async _init() {
-      console.log("[Mentari Mod] Presensi Tracker & Unified Dock aktif di MyUnpam.");
       try {
         this.currentTheme = await ThemeHelper.getEffectiveTheme();
-        this._applyTheme();
         ThemeHelper.watchTheme((newTheme) => {
           this.currentTheme = newTheme;
           this._applyTheme();
@@ -1015,10 +1840,20 @@
       UnpamAuth.installLiveSniffer();
       this._injectMainSniffer();
       window.addEventListener("mentari-presensi-popup", () => {
-        this.openModal();
+        this.openModal("presensi");
       });
-      this._injectUnifiedDock();
+      window.addEventListener("mentari-myunpam-settings", () => {
+        this.openModal("settings");
+      });
+      await this._injectUnifiedDock();
+      this._applyTheme();
       this._tryExtractStudentPhoto();
+    }
+    _getThemeIconMarkup() {
+      if (this.currentTheme === "dark") {
+        return '<svg width="16" height="16" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>';
+      }
+      return '<svg width="16" height="16" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
     }
     _applyTheme() {
       const isLight = this.currentTheme === "light";
@@ -1028,6 +1863,13 @@
       if (this.shadow) {
         this.shadow.querySelector(".overlay")?.classList.toggle("theme-light", isLight);
         this.shadow.querySelector(".modal")?.classList.toggle("theme-light", isLight);
+        const themeBtn = this.shadow.getElementById("btn-hub-theme");
+        if (themeBtn) {
+          themeBtn.innerHTML = this._getThemeIconMarkup();
+          const label = isLight ? "Ganti ke Mode Gelap" : "Ganti ke Mode Terang";
+          themeBtn.setAttribute("aria-label", label);
+          themeBtn.title = label;
+        }
       }
     }
     _injectMainSniffer() {
@@ -1088,16 +1930,41 @@
       }
       return null;
     }
-    _injectUnifiedDock() {
+    _clampDockPosition(left, top) {
+      const rect = this.dockHost?.getBoundingClientRect() || { width: 320, height: 48 };
+      const maxLeft = Math.max(12, window.innerWidth - rect.width - 12);
+      const maxTop = Math.max(12, window.innerHeight - rect.height - 12);
+      return {
+        left: Math.max(12, Math.min(maxLeft, Math.round(left))),
+        top: Math.max(12, Math.min(maxTop, Math.round(top)))
+      };
+    }
+    _applyDockPosition(pos) {
+      if (!this.dockHost) return;
+      if (!pos || !Number.isFinite(pos.left) || !Number.isFinite(pos.top)) {
+        this.dockHost.style.left = "20px";
+        this.dockHost.style.bottom = "20px";
+        this.dockHost.style.top = "auto";
+        this.dockHost.style.right = "auto";
+        return;
+      }
+      const clamped = this._clampDockPosition(pos.left, pos.top);
+      this.dockHost.style.left = `${clamped.left}px`;
+      this.dockHost.style.top = `${clamped.top}px`;
+      this.dockHost.style.bottom = "auto";
+      this.dockHost.style.right = "auto";
+    }
+    async _injectUnifiedDock() {
       if (document.getElementById("mentari-myunpam-dock-host")) return;
       document.getElementById("mentari-presensi-trigger-host")?.remove();
       document.getElementById("mentari-survey-btn-host")?.remove();
       const host = document.createElement("div");
       host.id = "mentari-myunpam-dock-host";
       host.style.position = "fixed";
-      host.style.bottom = "24px";
-      host.style.right = "24px";
+      host.style.bottom = "20px";
+      host.style.left = "20px";
       host.style.zIndex = "2147483640";
+      this.dockHost = host;
       const shadow = host.attachShadow({ mode: "closed" });
       this.dockShadow = shadow;
       const style = document.createElement("style");
@@ -1112,115 +1979,113 @@
       .dock-container {
         display: inline-flex;
         align-items: center;
-        gap: 8px;
-        padding: 6px 8px;
-        background: rgba(20, 21, 25, 0.94);
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
-        border: 1px solid rgba(255, 255, 255, 0.12);
-        border-radius: 9999px;
-        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+        gap: 6px;
+        padding: 5px;
+        background: #14161a;
+        border: 1px solid #2e3440;
+        border-radius: 12px;
+        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.4);
         user-select: none;
-        transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.2s ease, border-color 0.2s ease;
-      }
-      .dock-container:hover {
-        transform: translateY(-2px);
-        box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
       }
       .dock-container.theme-light {
-        background: rgba(255, 255, 255, 0.96);
+        background: #ffffff;
         border-color: #cbd5e1;
-        box-shadow: 0 12px 30px rgba(15, 23, 42, 0.14);
+        box-shadow: 0 10px 26px rgba(15, 23, 42, 0.14);
       }
-      .dock-container.theme-light:hover {
-        box-shadow: 0 16px 36px rgba(15, 23, 42, 0.18);
-      }
-      .dock-brand {
-        display: flex;
+      .dock-grip {
+        display: inline-flex;
         align-items: center;
-        gap: 6px;
-        padding: 4px 10px 4px 8px;
-        background: rgba(245, 158, 11, 0.14);
-        border: 1px solid rgba(245, 158, 11, 0.28);
-        border-radius: 9999px;
-      }
-      .dock-container.theme-light .dock-brand {
-        background: #eff6ff;
-        border-color: #bfdbfe;
-      }
-      .dock-brand-icon {
+        gap: 4px;
+        padding: 6px 6px 6px 7px;
         color: #f59e0b;
-        display: flex;
+        cursor: grab;
+        border-radius: 8px;
+        touch-action: none;
+      }
+      .dock-grip:active {
+        cursor: grabbing;
+      }
+      .dock-grip-dots {
+        color: #a1aebf;
+        display: inline-flex;
         align-items: center;
       }
-      .dock-brand-text {
-        font-size: 11px;
-        font-weight: 800;
-        letter-spacing: 0.5px;
-        color: #f59e0b;
+      .dock-container.theme-light .dock-grip {
+        color: #b45309;
       }
-      .dock-container.theme-light .dock-brand-text {
-        color: #1e3a8a;
+      .dock-container.theme-light .dock-grip-dots {
+        color: #64748b;
       }
       .dock-divider {
         width: 1px;
-        height: 18px;
-        background: rgba(255, 255, 255, 0.12);
+        height: 20px;
+        background: #2e3440;
       }
       .dock-container.theme-light .dock-divider {
         background: #e2e8f0;
       }
       .dock-btn {
-        border: none;
-        padding: 8px 14px;
-        border-radius: 9999px;
+        border: 1px solid #2e3440;
+        background: #1c1f26;
+        color: #f8fafc;
+        padding: 7px 11px;
+        border-radius: 8px;
         font-size: 12px;
-        font-weight: 700;
+        font-weight: 600;
         cursor: pointer;
-        display: flex;
+        display: inline-flex;
         align-items: center;
         gap: 6px;
-        transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
         white-space: nowrap;
+        transition: background-color 0.14s ease, border-color 0.14s ease;
       }
-      .dock-btn-presensi {
-        background: rgba(59, 130, 246, 0.18);
-        border: 1px solid rgba(59, 130, 246, 0.35);
-        color: #e0e7ff;
+      .dock-btn:hover {
+        background: #262b35;
+        border-color: #64748b;
       }
-      .dock-container.theme-light .dock-btn-presensi {
-        background: #eff6ff;
-        border-color: #bfdbfe;
-        color: #1e3a8a;
+      .dock-btn:active {
+        background: #2e3440;
       }
-      .dock-btn-presensi:hover {
+      .dock-btn.dock-btn-survey {
         background: #1e3a8a;
+        border-color: #1e3a8a;
+        color: #ffffff;
+      }
+      .dock-btn.dock-btn-survey:hover {
+        background: #1e40af;
         border-color: #1e40af;
-        color: #fff;
-        transform: translateY(-1px);
-        box-shadow: 0 4px 14px rgba(30, 58, 138, 0.35);
       }
-      .dock-btn-survey {
-        background: rgba(16, 185, 129, 0.18);
-        border: 1px solid rgba(16, 185, 129, 0.35);
-        color: #d1fae5;
+      .dock-btn.dock-btn-icon {
+        padding: 7px 8px;
       }
-      .dock-container.theme-light .dock-btn-survey {
-        background: #ecfdf5;
-        border-color: #a7f3d0;
-        color: #065f46;
+      .dock-container.theme-light .dock-btn {
+        background: #f8fafc;
+        border-color: #cbd5e1;
+        color: #0f172a;
       }
-      .dock-btn-survey:hover {
-        background: #059669;
-        border-color: #10b981;
-        color: #fff;
-        transform: translateY(-1px);
-        box-shadow: 0 4px 14px rgba(16, 185, 129, 0.35);
+      .dock-container.theme-light .dock-btn:hover {
+        background: #e2e8f0;
+        border-color: #94a3b8;
+      }
+      .dock-container.theme-light .dock-btn.dock-btn-survey {
+        background: #1e3a8a;
+        border-color: #1e3a8a;
+        color: #ffffff;
+      }
+      .dock-container.theme-light .dock-btn.dock-btn-survey:hover {
+        background: #1e40af;
+        border-color: #1e40af;
+      }
+      .dock-btn:focus-visible {
+        outline: 2px solid #f59e0b;
+        outline-offset: 2px;
+      }
+      .dock-container.theme-light .dock-btn:focus-visible {
+        outline-color: #1e3a8a;
       }
       .dock-btn:disabled {
-        opacity: 0.6;
+        opacity: 0.55;
         cursor: not-allowed;
-        transform: none !important;
       }
       @keyframes spin {
         from { transform: rotate(0deg); }
@@ -1231,60 +2096,143 @@
       }
     `;
       const container = document.createElement("div");
-      container.className = "dock-container";
+      container.className = `dock-container${this.currentTheme === "light" ? " theme-light" : ""}`;
       container.innerHTML = `
-      <div class="dock-brand">
-        <span class="dock-brand-icon">
-          ${getBrandSvgMarkup(18, true)}
+      <div class="dock-grip" id="dock-drag-handle" title="Tarik untuk memindahkan (klik ganda reset posisi)">
+        <span class="dock-grip-dots" aria-hidden="true">
+          <svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor">
+            <circle cx="2.5" cy="2.5" r="1.2"/>
+            <circle cx="7.5" cy="2.5" r="1.2"/>
+            <circle cx="2.5" cy="7" r="1.2"/>
+            <circle cx="7.5" cy="7" r="1.2"/>
+            <circle cx="2.5" cy="11.5" r="1.2"/>
+            <circle cx="7.5" cy="11.5" r="1.2"/>
+          </svg>
         </span>
-        <span class="dock-brand-text">MENTARI</span>
+        ${getBrandSvgMarkup(16)}
       </div>
       <div class="dock-divider"></div>
-      <button class="dock-btn dock-btn-presensi" id="btn-dock-presensi" type="button" title="Buka Rekap Kehadiran Kuliah">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <button class="dock-btn" id="btn-dock-presensi" type="button" title="Buka Rekap Kehadiran Kuliah">
+        <svg width="14" height="14" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
           <line x1="16" y1="2" x2="16" y2="6"></line>
           <line x1="8" y1="2" x2="8" y2="6"></line>
           <line x1="3" y1="10" x2="21" y2="10"></line>
         </svg>
-        <span>Rekap Presensi</span>
+        <span>Presensi</span>
       </button>
-      <button class="dock-btn dock-btn-survey" id="btn-dock-survey" type="button" title="Auto-Isi Survei Akademik MyUnpam">
-        <svg id="survey-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <button class="dock-btn dock-btn-survey" id="btn-dock-survey" type="button" title="Buka Panel Kuesioner Penilaian Dosen KHS">
+        <svg width="14" height="14" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
           <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
         </svg>
-        <span id="survey-label">Auto-Isi Survei</span>
+        <span>Kuesioner KHS</span>
+      </button>
+      <button class="dock-btn dock-btn-icon" id="btn-dock-settings" type="button" aria-label="Pengaturan Mentari Mod" title="Pengaturan (sinkron dengan Mentari)">
+        <svg width="15" height="15" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+        </svg>
       </button>
     `;
-      const btnPresensi = container.querySelector("#btn-dock-presensi");
-      btnPresensi.addEventListener("click", () => this.openModal());
-      const btnSurvey = container.querySelector("#btn-dock-survey");
-      const surveyLabel = container.querySelector("#survey-label");
-      const surveyIcon = container.querySelector("#survey-icon");
-      btnSurvey.addEventListener("click", async () => {
-        btnSurvey.disabled = true;
-        surveyLabel.textContent = "Mengisi...";
-        surveyIcon.classList.add("spinning");
+      container.querySelector("#btn-dock-presensi")?.addEventListener("click", () => this.openModal("presensi"));
+      container.querySelector("#btn-dock-survey")?.addEventListener("click", () => {
         window.dispatchEvent(new CustomEvent("mentari-survey-trigger"));
-        setTimeout(() => {
-          btnSurvey.disabled = false;
-          surveyLabel.textContent = "Auto-Isi Survei";
-          surveyIcon.classList.remove("spinning");
-        }, 2e3);
       });
+      container.querySelector("#btn-dock-settings")?.addEventListener("click", () => this.openModal("settings"));
+      const gripEl = container.querySelector("#dock-drag-handle");
+      if (gripEl) {
+        let dragging = false;
+        let startX = 0;
+        let startY = 0;
+        let originLeft = 0;
+        let originTop = 0;
+        gripEl.addEventListener("pointerdown", (e) => {
+          dragging = true;
+          startX = e.clientX;
+          startY = e.clientY;
+          const rect = host.getBoundingClientRect();
+          originLeft = rect.left;
+          originTop = rect.top;
+          host.style.left = `${originLeft}px`;
+          host.style.top = `${originTop}px`;
+          host.style.bottom = "auto";
+          host.style.right = "auto";
+          try {
+            gripEl.setPointerCapture(e.pointerId);
+          } catch {
+          }
+        });
+        gripEl.addEventListener("pointermove", (e) => {
+          if (!dragging) return;
+          this._applyDockPosition({
+            left: originLeft + (e.clientX - startX),
+            top: originTop + (e.clientY - startY)
+          });
+        });
+        const finishDrag = (e) => {
+          if (!dragging) return;
+          dragging = false;
+          try {
+            gripEl.releasePointerCapture(e.pointerId);
+          } catch {
+          }
+          const rect = host.getBoundingClientRect();
+          Storage.set({ myunpam_dock_pos: { left: Math.round(rect.left), top: Math.round(rect.top) } });
+        };
+        gripEl.addEventListener("pointerup", finishDrag);
+        gripEl.addEventListener("pointercancel", finishDrag);
+        gripEl.addEventListener("dblclick", () => {
+          this._applyDockPosition(null);
+          Storage.remove("myunpam_dock_pos");
+        });
+      }
       shadow.appendChild(style);
       shadow.appendChild(container);
       document.body.appendChild(host);
+      const saved = await Storage.get("myunpam_dock_pos", { myunpam_dock_pos: null });
+      if (saved?.myunpam_dock_pos) {
+        this._applyDockPosition(saved.myunpam_dock_pos);
+      }
+      window.addEventListener("resize", () => {
+        if (this.dockHost && this.dockHost.style.top && this.dockHost.style.top !== "auto") {
+          const rect = this.dockHost.getBoundingClientRect();
+          this._applyDockPosition({ left: rect.left, top: rect.top });
+        }
+      });
     }
-    async openModal() {
+    _switchHubTab(tabName) {
+      const nextTab = tabName === "settings" ? "settings" : "presensi";
+      this.activeHubTab = nextTab;
+      if (!this.shadow) return;
+      this.shadow.querySelectorAll("[data-hub-tab]").forEach((btn) => {
+        const isMatch = btn.getAttribute("data-hub-tab") === nextTab;
+        btn.classList.toggle("active", isMatch);
+        btn.setAttribute("aria-selected", isMatch ? "true" : "false");
+      });
+      const presensiPane = this.shadow.getElementById("hub-pane-presensi");
+      const settingsPane = this.shadow.getElementById("hub-pane-settings");
+      const refreshBtn = this.shadow.getElementById("btn-refresh-presensi");
+      presensiPane?.classList.toggle("hidden", nextTab !== "presensi");
+      settingsPane?.classList.toggle("hidden", nextTab !== "settings");
+      refreshBtn?.classList.toggle("hidden", nextTab !== "presensi");
+      if (nextTab === "settings") {
+        this.settingsController?.refresh();
+      } else if (!this.jadwalLoaded) {
+        this._loadJadwal();
+      }
+    }
+    async openModal(initialTab = "presensi") {
       if (!this.host) {
         this._createModal();
       }
       this._applyTheme();
+      this._switchHubTab(initialTab);
       const overlay = this.shadow.querySelector(".overlay");
-      overlay.classList.add("open");
-      await this._loadJadwal();
+      overlay?.classList.add("open");
+      if (initialTab === "presensi" && !this.jadwalLoaded) {
+        await this._loadJadwal();
+      }
     }
     _createModal() {
       this.host = document.createElement("div");
@@ -1310,7 +2258,7 @@
       }
       ::-webkit-scrollbar-thumb {
         background: rgba(255, 255, 255, 0.15);
-        border-radius: 9999px;
+        border-radius: 4px;
       }
       ::-webkit-scrollbar-thumb:hover {
         background: rgba(245, 158, 11, 0.45);
@@ -1319,57 +2267,48 @@
       .overlay {
         position: fixed;
         inset: 0;
-        background: rgba(15, 23, 42, 0.14);
-        backdrop-filter: blur(0px);
-        -webkit-backdrop-filter: blur(0px);
+        background: rgba(15, 23, 42, 0.42);
         z-index: 2147483642;
         display: flex;
         align-items: center;
         justify-content: center;
         opacity: 0;
         visibility: hidden;
-        transition: opacity 0.24s cubic-bezier(0.16, 1, 0.3, 1), visibility 0.24s cubic-bezier(0.16, 1, 0.3, 1), backdrop-filter 0.28s cubic-bezier(0.16, 1, 0.3, 1), -webkit-backdrop-filter 0.28s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.24s ease;
+        transition: opacity 0.16s ease, visibility 0.16s ease;
       }
       .overlay.theme-light {
-        background: rgba(255, 255, 255, 0.08);
+        background: rgba(15, 23, 42, 0.24);
       }
       .overlay.open {
         opacity: 1;
         visibility: visible;
-        backdrop-filter: blur(8px);
-        -webkit-backdrop-filter: blur(8px);
       }
       .modal {
         width: 860px;
         max-width: 95vw;
         height: 700px;
         max-height: 90vh;
-        background: #141519;
-        border: 1px solid rgba(255, 255, 255, 0.1);
-        border-radius: 14px;
-        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+        background: #14161a;
+        border: 1px solid #2e3440;
+        border-radius: 12px;
+        box-shadow: 0 22px 54px rgba(0, 0, 0, 0.5);
         display: flex;
         flex-direction: column;
         overflow: hidden;
-        color: #f1f5f9;
+        color: #f8fafc;
         position: relative;
-        opacity: 0;
-        transform: translateY(12px) scale(0.97);
-        transition: opacity 0.22s ease, transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.2s ease, border-color 0.2s ease;
-      }
-      .overlay.open .modal {
-        opacity: 1;
-        transform: translateY(0) scale(1);
       }
       .header {
-        padding: 16px 22px;
-        background: #18191e;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        padding: 14px 20px;
+        background: #1c1f26;
+        border-bottom: 1px solid #2e3440;
         display: flex;
         align-items: center;
         justify-content: space-between;
+        gap: 12px;
         cursor: grab;
         user-select: none;
+        touch-action: none;
       }
       .header:active { cursor: grabbing; }
       .title-group {
@@ -1378,69 +2317,120 @@
         gap: 10px;
       }
       .title-icon-box {
-        width: 32px;
-        height: 32px;
+        width: 30px;
+        height: 30px;
         border-radius: 8px;
-        background: linear-gradient(135deg, rgba(245, 158, 11, 0.2), rgba(99, 102, 241, 0.2));
-        border: 1px solid rgba(212, 175, 55, 0.3);
+        background: #14161a;
+        border: 1px solid #2e3440;
         display: flex;
         align-items: center;
         justify-content: center;
-        color: #fbbf24;
+        color: #f59e0b;
       }
       .title-text {
         font-size: 15px;
-        font-weight: 800;
-        color: #fff;
-        letter-spacing: -0.2px;
-      }
-      .title-badge {
-        font-size: 10px;
         font-weight: 700;
-        padding: 2px 7px;
-        border-radius: 6px;
-        background: rgba(16, 185, 129, 0.15);
-        border: 1px solid rgba(16, 185, 129, 0.3);
-        color: #34d399;
+        color: #f8fafc;
       }
       .header-actions {
         display: flex;
         align-items: center;
-        gap: 8px;
+        gap: 6px;
         cursor: default;
       }
       .btn-refresh {
-        background: rgba(255, 255, 255, 0.06);
-        border: 1px solid rgba(255, 255, 255, 0.12);
-        color: #cbd5e1;
-        padding: 6px 12px;
+        background: #14161a;
+        border: 1px solid #3c4454;
+        color: #f8fafc;
+        padding: 6px 11px;
         border-radius: 8px;
         font-size: 12px;
         font-weight: 600;
         cursor: pointer;
-        display: flex;
+        display: inline-flex;
         align-items: center;
         gap: 6px;
-        transition: all 0.2s;
       }
       .btn-refresh:hover {
-        background: rgba(255, 255, 255, 0.12);
-        color: #fff;
-        border-color: rgba(212, 175, 55, 0.4);
+        background: #262b35;
+        border-color: #64748b;
       }
+      .icon-action-btn,
       .close-btn {
-        background: none;
-        border: none;
-        color: #94a3b8;
+        background: transparent;
+        border: 1px solid transparent;
+        color: #a1aebf;
         cursor: pointer;
-        padding: 6px;
-        display: flex;
+        width: 32px;
+        height: 32px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
         border-radius: 8px;
-        transition: all 0.2s;
       }
+      .icon-action-btn:hover,
       .close-btn:hover {
-        color: #fff;
-        background: rgba(239, 68, 68, 0.2);
+        color: #f8fafc;
+        background: #262b35;
+        border-color: #3c4454;
+      }
+      .hub-tabs {
+        display: flex;
+        gap: 6px;
+        padding: 8px 20px;
+        background: #14161a;
+        border-bottom: 1px solid #2e3440;
+      }
+      .hub-tab-btn {
+        background: transparent;
+        border: 1px solid transparent;
+        color: #a1aebf;
+        padding: 7px 14px;
+        border-radius: 8px;
+        font-size: 12.5px;
+        font-weight: 600;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+      }
+      .hub-tab-btn:hover {
+        background: #1c1f26;
+        color: #f8fafc;
+      }
+      .hub-tab-btn.active {
+        background: #1e3a8a;
+        border-color: #1e3a8a;
+        color: #ffffff;
+      }
+      .hub-pane {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+      .hub-pane-scroll {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        padding: 16px 20px;
+      }
+      .hidden {
+        display: none !important;
+      }
+      button:focus-visible,
+      select:focus-visible,
+      input:focus-visible,
+      a:focus-visible {
+        outline: 2px solid #f59e0b;
+        outline-offset: 2px;
+      }
+      .modal.theme-light button:focus-visible,
+      .modal.theme-light select:focus-visible,
+      .modal.theme-light input:focus-visible,
+      .modal.theme-light a:focus-visible {
+        outline-color: #1e3a8a;
       }
 
       /* Hero Profile & Dual Attendance Metrics */
@@ -1468,13 +2458,12 @@
         width: 52px;
         height: 52px;
         border-radius: 50%;
-        background: linear-gradient(135deg, rgba(212, 175, 55, 0.25), rgba(79, 70, 229, 0.3));
+        background: #1c1f26;
         border: 2px solid #f59e0b;
-        box-shadow: 0 0 14px rgba(245, 158, 11, 0.35);
         display: flex;
         align-items: center;
         justify-content: center;
-        color: #fbbf24;
+        color: #f59e0b;
         flex-shrink: 0;
         overflow: hidden;
         position: relative;
@@ -1541,12 +2530,12 @@
         justify-content: space-between;
       }
       .att-box.primary {
-        border-color: rgba(16, 185, 129, 0.35);
-        background: linear-gradient(135deg, rgba(16, 185, 129, 0.06), rgba(255, 255, 255, 0.02));
+        border-color: rgba(16, 185, 129, 0.4);
+        background: #182320;
       }
       .att-box.secondary {
-        border-color: rgba(212, 175, 55, 0.25);
-        background: linear-gradient(135deg, rgba(212, 175, 55, 0.04), rgba(255, 255, 255, 0.02));
+        border-color: rgba(245, 158, 11, 0.35);
+        background: #1f1c18;
       }
       .att-box-header {
         display: flex;
@@ -1614,27 +2603,27 @@
       /* Progress Track */
       .att-progress-track {
         height: 7px;
-        background: rgba(255, 255, 255, 0.08);
-        border-radius: 9999px;
+        background: #2e3440;
+        border-radius: 4px;
         position: relative;
         overflow: hidden;
       }
       .att-progress-fill {
         height: 100%;
-        border-radius: 9999px;
-        transition: width 0.6s cubic-bezier(0.16, 1, 0.3, 1);
+        border-radius: 4px;
+        transition: width 0.35s ease;
       }
       .att-progress-fill.safe {
-        background: linear-gradient(90deg, #10b981, #34d399);
+        background: #10b981;
       }
       .att-progress-fill.warn {
-        background: linear-gradient(90deg, #f59e0b, #fbbf24);
+        background: #f59e0b;
       }
       .att-progress-fill.danger {
-        background: linear-gradient(90deg, #ef4444, #f87171);
+        background: #ef4444;
       }
       .att-progress-fill.semester {
-        background: linear-gradient(90deg, #6366f1, #818cf8);
+        background: #3b82f6;
       }
 
       /* Pinned 75% UAS Marker */
@@ -1671,7 +2660,6 @@
         bottom: 0;
         width: 2px;
         background: #f59e0b;
-        box-shadow: 0 0 6px rgba(245, 158, 11, 0.8);
       }
       .att-note-sub {
         font-size: 10px;
@@ -1876,11 +2864,11 @@
         animation: spin 0.8s linear infinite;
       }
       .btn-scan {
-        background: #f59e0b;
-        color: #0f172a;
-        border: none;
-        padding: 9px 18px;
-        border-radius: 10px;
+        background: #1e3a8a;
+        color: #ffffff;
+        border: 1px solid #1e3a8a;
+        padding: 8px 16px;
+        border-radius: 8px;
         font-weight: 700;
         font-size: 12px;
         cursor: pointer;
@@ -1888,11 +2876,10 @@
         align-items: center;
         gap: 6px;
         margin-top: 8px;
-        transition: background-color 0.2s ease, transform 0.15s ease;
       }
       .btn-scan:hover {
-        background: #fbbf24;
-        transform: translateY(-1px);
+        background: #1e40af;
+        border-color: #1e40af;
       }
 
       /* \u2500\u2500\u2500 Light Theme Overrides \u2500\u2500\u2500 */
@@ -1909,28 +2896,44 @@
         border-bottom-color: #e2e8f0;
       }
       .modal.theme-light .title-icon-box {
-        background: #eff6ff;
-        border-color: #bfdbfe;
-        color: #1e3a8a;
+        background: #fffbeb;
+        border-color: #fde68a;
+        color: #b45309;
       }
       .modal.theme-light .title-text { color: #0f172a; }
-      .modal.theme-light .title-badge {
-        background: #ecfdf5;
-        border-color: #a7f3d0;
-        color: #059669;
+      .modal.theme-light .hub-tabs {
+        background: #ffffff;
+        border-bottom-color: #e2e8f0;
+      }
+      .modal.theme-light .hub-tab-btn {
+        color: #475569;
+      }
+      .modal.theme-light .hub-tab-btn:hover {
+        background: #f1f5f9;
+        color: #0f172a;
+      }
+      .modal.theme-light .hub-tab-btn.active {
+        background: #1e3a8a;
+        border-color: #1e3a8a;
+        color: #ffffff;
+      }
+      .modal.theme-light .icon-action-btn,
+      .modal.theme-light .close-btn { color: #475569; }
+      .modal.theme-light .icon-action-btn:hover,
+      .modal.theme-light .close-btn:hover {
+        color: #0f172a;
+        background: #e2e8f0;
+        border-color: #cbd5e1;
       }
       .modal.theme-light .btn-refresh {
         background: #ffffff;
         border-color: #cbd5e1;
-        color: #334155;
+        color: #0f172a;
       }
       .modal.theme-light .btn-refresh:hover {
         background: #f1f5f9;
-        color: #0f172a;
         border-color: #1e3a8a;
       }
-      .modal.theme-light .close-btn { color: #64748b; }
-      .modal.theme-light .close-btn:hover { color: #0f172a; background: #e2e8f0; }
       .modal.theme-light .profile-hero {
         background: #f8fafc;
         border-bottom-color: #e2e8f0;
@@ -1994,47 +2997,52 @@
         color: #ffffff;
       }
       .modal.theme-light .btn-scan:hover { background: #1e40af; }
+      ${getSettingsPanelCss()}
     `;
       const overlay = document.createElement("div");
       overlay.className = "overlay";
       overlay.innerHTML = `
-      <div class="modal" id="presensi-modal-dialog">
+      <div class="modal" id="presensi-modal-dialog" role="dialog" aria-modal="true" aria-label="My UNPAM Hub">
         <div class="header" id="presensi-modal-header">
           <div class="title-group">
-            <div class="title-icon-box">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
-                <line x1="16" y1="2" x2="16" y2="6"></line>
-                <line x1="8" y1="2" x2="8" y2="6"></line>
-                <line x1="3" y1="10" x2="21" y2="10"></line>
-              </svg>
-            </div>
-            <div>
-              <div class="title-text">Rekap Kehadiran Kuliah MyUnpam</div>
-            </div>
-            <span class="title-badge">Live Sync</span>
+            <div class="title-icon-box">${getBrandSvgMarkup(16)}</div>
+            <div class="title-text">My UNPAM Hub</div>
           </div>
           <div class="header-actions">
             <button class="btn-refresh" id="btn-refresh-presensi" type="button">
-              <svg id="refresh-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+              <svg id="refresh-icon" width="13" height="13" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                 <polyline points="23 4 23 10 17 10"></polyline>
                 <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
               </svg>
               Muat Ulang
             </button>
-            <button class="close-btn" id="btn-close" aria-label="Tutup Modal">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <button class="icon-action-btn" id="btn-hub-theme" type="button" aria-label="Ganti tema" title="Ganti tema">
+              ${this._getThemeIconMarkup()}
+            </button>
+            <button class="close-btn" id="btn-close" type="button" aria-label="Tutup modal" title="Tutup">
+              <svg width="18" height="18" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <line x1="18" y1="6" x2="6" y2="18"></line>
                 <line x1="6" y1="6" x2="18" y2="18"></line>
               </svg>
             </button>
           </div>
         </div>
-        <div id="presensi-info-bar"></div>
-        <div class="content" id="presensi-list">
-          <div class="loader-container">
-            <div class="loader-spinner"></div>
-            <div>Memuat data jadwal & presensi dari server MyUnpam...</div>
+        <div class="hub-tabs" role="tablist">
+          <button class="hub-tab-btn active" type="button" role="tab" aria-selected="true" data-hub-tab="presensi">Rekap Presensi</button>
+          <button class="hub-tab-btn" type="button" role="tab" aria-selected="false" data-hub-tab="settings">Pengaturan</button>
+        </div>
+        <div class="hub-pane" id="hub-pane-presensi" role="tabpanel">
+          <div id="presensi-info-bar"></div>
+          <div class="content" id="presensi-list">
+            <div class="loader-container">
+              <div class="loader-spinner"></div>
+              <div>Memuat data jadwal dan presensi dari server My UNPAM...</div>
+            </div>
+          </div>
+        </div>
+        <div class="hub-pane hidden" id="hub-pane-settings" role="tabpanel">
+          <div class="hub-pane-scroll" id="hub-settings-scroll">
+            ${renderSettingsPanelHtml()}
           </div>
         </div>
       </div>
@@ -2042,6 +3050,9 @@
       this.shadow.appendChild(style);
       this.shadow.appendChild(overlay);
       document.body.appendChild(this.host);
+      ["keydown", "keypress", "keyup", "input", "mousedown", "pointerdown"].forEach((evt) => {
+        this.host.addEventListener(evt, (e) => e.stopPropagation(), false);
+      });
       const close = () => {
         overlay.classList.remove("open");
         const dlg = this.shadow.getElementById("presensi-modal-dialog");
@@ -2049,27 +3060,53 @@
           dlg.style.transform = "";
         }
       };
-      this.shadow.getElementById("btn-close").addEventListener("click", close);
+      this.host.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && overlay.classList.contains("open")) {
+          close();
+        }
+      });
+      this.shadow.getElementById("btn-close")?.addEventListener("click", close);
+      this.shadow.getElementById("btn-hub-theme")?.addEventListener("click", async () => {
+        const next = this.currentTheme === "dark" ? "light" : "dark";
+        await ThemeHelper.setThemePreference(next);
+        Toast.info(`Tema diubah ke: ${next === "light" ? "Mode Terang" : "Mode Gelap"}`);
+      });
+      this.shadow.querySelectorAll("[data-hub-tab]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          this._switchHubTab(btn.getAttribute("data-hub-tab"));
+        });
+      });
       const refreshBtn = this.shadow.getElementById("btn-refresh-presensi");
       const refreshIcon = this.shadow.getElementById("refresh-icon");
-      refreshBtn.addEventListener("click", async () => {
-        refreshIcon.classList.add("spinning");
+      refreshBtn?.addEventListener("click", async () => {
+        refreshIcon?.classList.add("spinning");
         UnpamAuth._cachedToken = null;
         await this._loadJadwal();
-        refreshIcon.classList.remove("spinning");
+        refreshIcon?.classList.remove("spinning");
       });
       overlay.addEventListener("click", (e) => {
         if (e.target === overlay) close();
+      });
+      const settingsRoot = this.shadow.getElementById("hub-settings-scroll");
+      this.settingsController = mountSettingsPanel(settingsRoot, {
+        onOpenApiKey: () => {
+          close();
+          window.dispatchEvent(new CustomEvent("mentari-update-api-key"));
+        }
       });
       const modalEl = this.shadow.getElementById("presensi-modal-dialog");
       const headerEl = this.shadow.getElementById("presensi-modal-header");
       this._makeDraggable(modalEl, headerEl);
     }
     _makeDraggable(modalEl, handleEl) {
+      if (!modalEl || !handleEl) return;
       let isDragging = false;
-      let startX = 0, startY = 0, initialLeft = 0, initialTop = 0;
-      handleEl.addEventListener("mousedown", (e) => {
-        if (e.target.closest("button, a, input, select")) return;
+      let startX = 0;
+      let startY = 0;
+      let initialLeft = 0;
+      let initialTop = 0;
+      handleEl.addEventListener("pointerdown", (e) => {
+        if (e.target.closest("button, a, input, select, textarea")) return;
         isDragging = true;
         startX = e.clientX;
         startY = e.clientY;
@@ -2081,27 +3118,32 @@
         modalEl.style.top = `${initialTop}px`;
         modalEl.style.margin = "0";
         modalEl.style.transform = "none";
-        const onMouseMove = (ev) => {
-          if (!isDragging) return;
-          const dx = ev.clientX - startX;
-          const dy = ev.clientY - startY;
-          let newLeft = initialLeft + dx;
-          let newTop = initialTop + dy;
-          const maxLeft = window.innerWidth - rect.width - 10;
-          const maxTop = window.innerHeight - rect.height - 10;
-          newLeft = Math.max(10, Math.min(maxLeft, newLeft));
-          newTop = Math.max(10, Math.min(maxTop, newTop));
-          modalEl.style.left = `${newLeft}px`;
-          modalEl.style.top = `${newTop}px`;
-        };
-        const onMouseUp = () => {
-          isDragging = false;
-          window.removeEventListener("mousemove", onMouseMove);
-          window.removeEventListener("mouseup", onMouseUp);
-        };
-        window.addEventListener("mousemove", onMouseMove);
-        window.addEventListener("mouseup", onMouseUp);
+        handleEl.style.cursor = "grabbing";
+        try {
+          handleEl.setPointerCapture(e.pointerId);
+        } catch {
+        }
       });
+      handleEl.addEventListener("pointermove", (ev) => {
+        if (!isDragging) return;
+        const maxLeft = Math.max(12, window.innerWidth - modalEl.offsetWidth - 12);
+        const maxTop = Math.max(12, window.innerHeight - modalEl.offsetHeight - 12);
+        const newLeft = Math.max(12, Math.min(maxLeft, initialLeft + (ev.clientX - startX)));
+        const newTop = Math.max(12, Math.min(maxTop, initialTop + (ev.clientY - startY)));
+        modalEl.style.left = `${newLeft}px`;
+        modalEl.style.top = `${newTop}px`;
+      });
+      const stopDrag = (ev) => {
+        if (!isDragging) return;
+        isDragging = false;
+        handleEl.style.cursor = "grab";
+        try {
+          handleEl.releasePointerCapture(ev.pointerId);
+        } catch {
+        }
+      };
+      handleEl.addEventListener("pointerup", stopDrag);
+      handleEl.addEventListener("pointercancel", stopDrag);
     }
     async _loadJadwal() {
       const listEl = this.shadow.getElementById("presensi-list");
@@ -2209,6 +3251,7 @@
           };
         }));
         this.coursesData = enrichedCourses;
+        this.jadwalLoaded = true;
         this._renderPresensiDashboard(enrichedCourses);
       } catch (e) {
         listEl.innerHTML = `
@@ -2261,16 +3304,16 @@
       const totalPersentaseBerjalan = totalSesiAktifSemua > 0 ? (totalHadirSemua / totalSesiAktifSemua * 100).toFixed(1) : "100.0";
       const numPctBerjalan = Number(totalPersentaseBerjalan);
       let uasStatusClass = "safe";
-      let uasStatusText = "\u2713 Syarat UAS Terpenuhi";
+      let uasStatusText = "Syarat UAS terpenuhi";
       if (numPctBerjalan >= 75) {
         uasStatusClass = "safe";
-        uasStatusText = "\u2713 Syarat UAS Terpenuhi (\u226575%)";
+        uasStatusText = "Syarat UAS terpenuhi (>=75%)";
       } else if (numPctBerjalan >= 70) {
         uasStatusClass = "warn";
-        uasStatusText = "\u26A0 Waspada Batas UAS (70\u201374%)";
+        uasStatusText = "Waspada batas UAS (70-74%)";
       } else {
         uasStatusClass = "danger";
-        uasStatusText = "\u2715 Di Bawah Batas UAS (<75%)";
+        uasStatusText = "Di bawah batas UAS (<75%)";
       }
       const totalPersentaseSemester = totalPertemuanSemester > 0 ? (totalHadirSemua / totalPertemuanSemester * 100).toFixed(1) : "0.0";
       const targetUasSessions = Math.ceil(totalPertemuanSemester * 0.75);

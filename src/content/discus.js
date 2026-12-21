@@ -3,6 +3,7 @@
  * Membantu mencari jawaban forum diskusi dan membuat pertanyaan ilmiah dengan Gemini Generasi Baru.
  */
 
+import { Storage } from '../utils/storage.js';
 import { Toast } from '../utils/toast.js';
 import { Humanizer } from '../utils/humanizer.js';
 
@@ -116,39 +117,39 @@ class DiscusAssistant {
 
     Toast.info('Mengirim permintaan ke Gemini AI...');
 
-    chrome.runtime.sendMessage({
+    const res = await Storage.sendMessage({
       action: 'generateGeminiContent',
       prompt: `Berikut adalah topik forum diskusi kuliah:\n"${topicText}"\n\nBuatlah jawaban atau tanggapan diskusi yang akademis, sopan, mendalam, dan relevan dengan bahasa Indonesia yang baik:`,
       systemInstruction: 'Kamu adalah mahasiswa pintar yang berpartisipasi aktif dalam forum diskusi akademik universitas.'
-    }, async (res) => {
-      btn.disabled = false;
-      btn.innerHTML = `
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="11" cy="11" r="8"></circle>
-          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-        </svg>
-        AI Cari Jawaban
-      `;
+    }, { success: false, error: 'Ekstensi baru dimuat ulang. Refresh halaman lalu coba lagi.' });
 
-      if (res && res.success) {
-        // Copy ke clipboard
-        try {
-          await navigator.clipboard.writeText(res.text);
-          Toast.success('Jawaban berhasil disalin ke clipboard! Siap di-paste ke forum.');
-        } catch {
-          Toast.info('Jawaban berhasil dibuat.');
-        }
+    btn.disabled = false;
+    btn.innerHTML = `
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="11" cy="11" r="8"></circle>
+        <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+      </svg>
+      AI Cari Jawaban
+    `;
 
-        // Coba masukkan otomatis ke CKEditor jika ada
-        const ckEditor = document.querySelector('.ck-content');
-        if (ckEditor) {
-          ckEditor.innerHTML = `<p>${res.text.replace(/\n/g, '<br>')}</p>`;
-          ckEditor.dispatchEvent(new Event('input', { bubbles: true }));
-        }
-      } else {
-        Toast.error(res ? res.error : 'Gagal menghasilkan tanggapan.');
+    if (res && res.success) {
+      // Copy ke clipboard
+      try {
+        await navigator.clipboard.writeText(res.text);
+        Toast.success('Jawaban berhasil disalin ke clipboard! Siap di-paste ke forum.');
+      } catch {
+        Toast.info('Jawaban berhasil dibuat.');
       }
-    });
+
+      // Coba masukkan otomatis ke CKEditor jika ada
+      const ckEditor = document.querySelector('.ck-content');
+      if (ckEditor) {
+        ckEditor.innerHTML = `<p>${res.text.replace(/\n/g, '<br>')}</p>`;
+        ckEditor.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    } else {
+      Toast.error(res ? res.error : 'Gagal menghasilkan tanggapan.');
+    }
   }
 
   async handleGenerateQuestion(btn) {
@@ -156,32 +157,32 @@ class DiscusAssistant {
     btn.disabled = true;
     btn.textContent = 'Membuat...';
 
-    chrome.runtime.sendMessage({
+    const res = await Storage.sendMessage({
       action: 'generateGeminiContent',
       prompt: `Berdasarkan materi forum berikut:\n"${topicText}"\n\nBuatlah 1 pertanyaan diskusi kritis yang akademis dan menarik untuk ditanyakan kepada dosen/teman sekelas.`,
       systemInstruction: 'Kamu adalah mahasiswa kritis yang ingin mendalami materi kuliah.'
-    }, async (res) => {
-      btn.disabled = false;
-      btn.innerHTML = `
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="12" cy="12" r="10"></circle>
-          <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
-          <line x1="12" y1="17" x2="12.01" y2="17"></line>
-        </svg>
-        AI Buat Pertanyaan
-      `;
+    }, { success: false, error: 'Ekstensi baru dimuat ulang. Refresh halaman lalu coba lagi.' });
 
-      if (res && res.success) {
-        try {
-          await navigator.clipboard.writeText(res.text);
-          Toast.success('Pertanyaan berhasil dibuat dan disalin ke clipboard!');
-        } catch {
-          Toast.info('Pertanyaan berhasil dibuat.');
-        }
-      } else {
-        Toast.error(res ? res.error : 'Gagal menghasilkan pertanyaan.');
+    btn.disabled = false;
+    btn.innerHTML = `
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="10"></circle>
+        <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
+        <line x1="12" y1="17" x2="12.01" y2="17"></line>
+      </svg>
+      AI Buat Pertanyaan
+    `;
+
+    if (res && res.success) {
+      try {
+        await navigator.clipboard.writeText(res.text);
+        Toast.success('Pertanyaan berhasil dibuat dan disalin ke clipboard!');
+      } catch {
+        Toast.info('Pertanyaan berhasil dibuat.');
       }
-    });
+    } else {
+      Toast.error(res ? res.error : 'Gagal menghasilkan pertanyaan.');
+    }
   }
 }
 

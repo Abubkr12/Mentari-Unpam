@@ -1,6 +1,6 @@
 (() => {
   // src/utils/models.js
-  var DEFAULT_FREE_MODEL = "gemini-4-hydrogen";
+  var DEFAULT_FREE_MODEL = "gemini-3.5-flash-lite";
   var THINKING_LEVEL_META = {
     minimal: { id: "minimal", label: "Minimal (Tercepat)", shortLabel: "Minimal", timeoutMs: 18e3 },
     low: { id: "low", label: "Low (Cepat & Hemat)", shortLabel: "Low", timeoutMs: 18e3 },
@@ -10,10 +10,26 @@
   };
   var ACTIVE_FREE_MODELS = [
     {
+      id: "gemini-3.5-flash-lite",
+      name: "Gemini 3.5 Flash-Lite",
+      label: "Gemini 3.5 Flash-Lite (Rekomendasi Utama - Kuota Tinggi)",
+      desc: "Model ringan untuk eksekusi berulang dengan kuota harian tinggi di Free Tier",
+      thinkingLevels: ["minimal", "low", "medium", "high"],
+      defaultThinkingLevel: "minimal"
+    },
+    {
+      id: "gemini-helium",
+      name: "Gemini Helium",
+      label: "Gemini Helium (Baru Gen-4 - Cepat & 5 Level Effort)",
+      desc: "Generasi 4 terbaru gratis di AI Studio, konteks 1M token, mendukung 5 level effort dari minimal sampai xhigh",
+      thinkingLevels: ["minimal", "low", "medium", "high", "xhigh"],
+      defaultThinkingLevel: "low"
+    },
+    {
       id: "gemini-4-hydrogen",
       name: "Gemini 4 Hydrogen",
-      label: "Gemini 4 Hydrogen (Terbaru - Rekomendasi Free Tier)",
-      desc: "Generasi 4 terbaru gratis di AI Studio, konteks 1M token, akurasi & kecepatan tinggi",
+      label: "Gemini 4 Hydrogen (Gen-4 Seimbang)",
+      desc: "Generasi 4 gratis di AI Studio, konteks 1M token, akurasi dan kecepatan seimbang",
       thinkingLevels: ["low", "medium", "high", "xhigh"],
       defaultThinkingLevel: "low"
     },
@@ -30,14 +46,6 @@
       name: "Gemini 3.6 Flash",
       label: "Gemini 3.6 Flash (Seimbang)",
       desc: "Seimbang antara kecepatan respon dan pemahaman teks",
-      thinkingLevels: ["minimal", "low", "medium", "high"],
-      defaultThinkingLevel: "minimal"
-    },
-    {
-      id: "gemini-3.5-flash-lite",
-      name: "Gemini 3.5 Flash-Lite",
-      label: "Gemini 3.5 Flash-Lite (Kuota Tinggi)",
-      desc: "Model ringan untuk eksekusi berulang dengan kuota harian tinggi",
       thinkingLevels: ["minimal", "low", "medium", "high"],
       defaultThinkingLevel: "minimal"
     },
@@ -93,6 +101,46 @@
       }
     },
     /**
+     * Wrapper aman untuk chrome.runtime.sendMessage agar kebal terhadap "Extension context invalidated"
+     */
+    async sendMessage(payload, fallback = null) {
+      return new Promise((resolve) => {
+        try {
+          if (!this.isContextValid() || !chrome.runtime?.sendMessage) {
+            resolve(fallback);
+            return;
+          }
+          chrome.runtime.sendMessage(payload, (response) => {
+            try {
+              if (chrome.runtime?.lastError) {
+                resolve(fallback);
+                return;
+              }
+            } catch {
+              resolve(fallback);
+              return;
+            }
+            resolve(response !== void 0 ? response : fallback);
+          });
+        } catch {
+          resolve(fallback);
+        }
+      });
+    },
+    /**
+     * Wrapper aman untuk chrome.storage.onChanged.addListener
+     */
+    onChanged(listener) {
+      try {
+        if (this.isContextValid() && chrome.storage?.onChanged?.addListener) {
+          chrome.storage.onChanged.addListener(listener);
+          return true;
+        }
+      } catch {
+      }
+      return false;
+    },
+    /**
      * Mengambil satu atau beberapa nilai dari chrome.storage.local
      */
     async get(keys, defaults = {}) {
@@ -128,6 +176,10 @@
         try {
           if (this.isContextValid() && chrome.storage && chrome.storage.local) {
             chrome.storage.local.set(items, () => {
+              try {
+                void chrome.runtime?.lastError;
+              } catch {
+              }
               resolve(true);
             });
           } else {
@@ -147,7 +199,13 @@
       return new Promise((resolve) => {
         try {
           if (this.isContextValid() && chrome.storage && chrome.storage.local) {
-            chrome.storage.local.remove(keys, () => resolve(true));
+            chrome.storage.local.remove(keys, () => {
+              try {
+                void chrome.runtime?.lastError;
+              } catch {
+              }
+              resolve(true);
+            });
           } else {
             const keyList = Array.isArray(keys) ? keys : [keys];
             keyList.forEach((k) => {
@@ -1198,24 +1256,33 @@
       }
       return "light";
     },
-    async getEffectiveTheme() {
+    async getThemePreference() {
       try {
         const res = await Storage.get("mentari_theme", { mentari_theme: null });
         const saved = res?.mentari_theme;
-        if (saved === "light" || saved === "dark") {
-          return saved;
-        }
+        if (saved === "light" || saved === "dark") return saved;
       } catch {
       }
-      return this.detectSystemTheme();
+      return "system";
+    },
+    async getEffectiveTheme() {
+      const pref = await this.getThemePreference();
+      return pref === "system" ? this.detectSystemTheme() : pref;
+    },
+    async setThemePreference(pref) {
+      const normalized = pref === "light" || pref === "dark" ? pref : "system";
+      await Storage.set({ mentari_theme: normalized });
+      const effective = normalized === "system" ? this.detectSystemTheme() : normalized;
+      try {
+        window.dispatchEvent(new CustomEvent("mentari-theme-changed", {
+          detail: { theme: effective, preference: normalized }
+        }));
+      } catch {
+      }
+      return effective;
     },
     async setManualTheme(theme) {
-      if (theme !== "light" && theme !== "dark") return;
-      await Storage.set({ mentari_theme: theme });
-      try {
-        window.dispatchEvent(new CustomEvent("mentari-theme-changed", { detail: { theme } }));
-      } catch {
-      }
+      return this.setThemePreference(theme);
     },
     watchTheme(callback) {
       if (typeof callback !== "function") return;
@@ -1223,9 +1290,9 @@
         if (typeof window !== "undefined" && window.matchMedia) {
           const mq = window.matchMedia("(prefers-color-scheme: dark)");
           const onMediaChange = async () => {
-            const res = await Storage.get("mentari_theme", { mentari_theme: null });
-            if (!res?.mentari_theme) {
-              callback(this.detectSystemTheme());
+            const pref = await this.getThemePreference();
+            if (pref === "system") {
+              callback(this.detectSystemTheme(), "system");
             }
           };
           if (mq.addEventListener) mq.addEventListener("change", onMediaChange);
@@ -1235,20 +1302,19 @@
       }
       try {
         window.addEventListener("mentari-theme-changed", (e) => {
-          if (e.detail?.theme) callback(e.detail.theme);
+          if (e.detail?.theme) {
+            callback(e.detail.theme, e.detail.preference || e.detail.theme);
+          }
         });
       } catch {
       }
-      try {
-        if (Storage.isContextValid() && chrome.storage?.onChanged) {
-          chrome.storage.onChanged.addListener((changes, area) => {
-            if (area === "local" && changes.mentari_theme?.newValue) {
-              callback(changes.mentari_theme.newValue);
-            }
-          });
-        }
-      } catch {
-      }
+      Storage.onChanged((changes, area) => {
+        if (area !== "local" || !changes.mentari_theme) return;
+        const raw = changes.mentari_theme.newValue;
+        const pref = raw === "light" || raw === "dark" ? raw : "system";
+        const effective = pref === "system" ? this.detectSystemTheme() : pref;
+        callback(effective, pref);
+      });
     }
   };
 
@@ -1498,29 +1564,27 @@
       }
       this._injectFloatingControl();
       this._applyTheme(this.currentTheme);
-      if (typeof chrome !== "undefined" && chrome.storage?.onChanged) {
-        chrome.storage.onChanged.addListener((changes, area) => {
-          if (area === "local" && (changes.gemini_model || changes.gemini_thinking_level)) {
-            const nextModel = changes.gemini_model?.newValue && VALID_MODEL_IDS.includes(changes.gemini_model.newValue) ? changes.gemini_model.newValue : this.activeModel;
-            const nextThinking = resolveThinkingLevelForModel(
-              nextModel,
-              changes.gemini_thinking_level?.newValue ?? this.activeThinkingLevel
-            );
-            this.activeModel = nextModel;
-            this.activeThinkingLevel = nextThinking;
-            const selectModel = this.shadow?.getElementById("quiz-select-model");
-            if (selectModel && selectModel.value !== nextModel) {
-              selectModel.value = nextModel;
-            }
-            this._syncThinkingSelect(this.shadow?.getElementById("quiz-select-thinking"), nextModel, nextThinking, false);
-            const hudSelect = this.hudShadow?.getElementById("hud-select-model");
-            if (hudSelect && hudSelect.value !== nextModel) {
-              hudSelect.value = nextModel;
-            }
-            this._syncThinkingSelect(this.hudShadow?.getElementById("hud-select-thinking"), nextModel, nextThinking, true);
+      Storage.onChanged((changes, area) => {
+        if (area === "local" && (changes.gemini_model || changes.gemini_thinking_level)) {
+          const nextModel = changes.gemini_model?.newValue && VALID_MODEL_IDS.includes(changes.gemini_model.newValue) ? changes.gemini_model.newValue : this.activeModel;
+          const nextThinking = resolveThinkingLevelForModel(
+            nextModel,
+            changes.gemini_thinking_level?.newValue ?? this.activeThinkingLevel
+          );
+          this.activeModel = nextModel;
+          this.activeThinkingLevel = nextThinking;
+          const selectModel = this.shadow?.getElementById("quiz-select-model");
+          if (selectModel && selectModel.value !== nextModel) {
+            selectModel.value = nextModel;
           }
-        });
-      }
+          this._syncThinkingSelect(this.shadow?.getElementById("quiz-select-thinking"), nextModel, nextThinking, false);
+          const hudSelect = this.hudShadow?.getElementById("hud-select-model");
+          if (hudSelect && hudSelect.value !== nextModel) {
+            hudSelect.value = nextModel;
+          }
+          this._syncThinkingSelect(this.hudShadow?.getElementById("hud-select-thinking"), nextModel, nextThinking, true);
+        }
+      });
       await this._checkAndInitAutoPilot();
     }
     _applyTheme(theme = this.currentTheme) {
@@ -3958,25 +4022,13 @@
         chosenModel,
         hudThinkingSelect?.value || selectThinking?.value || this.activeThinkingLevel
       );
-      const response = await new Promise((resolve) => {
-        try {
-          chrome.runtime.sendMessage({
-            action: "generateGeminiContent",
-            prompt,
-            systemInstruction,
-            model: chosenModel,
-            thinkingLevel: chosenThinking
-          }, (res) => {
-            if (chrome.runtime?.lastError) {
-              resolve({ success: false, error: chrome.runtime.lastError.message });
-              return;
-            }
-            resolve(res);
-          });
-        } catch (e) {
-          resolve({ success: false, error: e.message });
-        }
-      });
+      const response = await Storage.sendMessage({
+        action: "generateGeminiContent",
+        prompt,
+        systemInstruction,
+        model: chosenModel,
+        thinkingLevel: chosenThinking
+      }, { success: false, error: "Context ekstensi perlu dimuat ulang. Refresh halaman lalu coba lagi." });
       if (!response || !response.success) {
         throw new Error(response?.error || "Gagal memanggil Gemini AI.");
       }

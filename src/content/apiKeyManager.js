@@ -921,22 +921,18 @@ class ApiKeyManager {
       });
     }
 
-    try {
-      if (Storage.isContextValid() && chrome.storage?.onChanged) {
-        chrome.storage.onChanged.addListener((changes, area) => {
-          if (area === 'local' && (changes.gemini_model?.newValue || changes.gemini_thinking_level?.newValue)) {
-            const nextModel = changes.gemini_model?.newValue && VALID_FREE_MODEL_IDS.includes(changes.gemini_model.newValue)
-              ? changes.gemini_model.newValue
-              : (selectSetupModel?.value || DEFAULT_FREE_MODEL);
-            if (selectSetupModel && selectSetupModel.value !== nextModel) {
-              selectSetupModel.value = nextModel;
-            }
-            const nextLevel = changes.gemini_thinking_level?.newValue || selectSetupThinking?.value;
-            this._renderThinkingOptions(nextModel, nextLevel);
-          }
-        });
+    Storage.onChanged((changes, area) => {
+      if (area === 'local' && (changes.gemini_model?.newValue || changes.gemini_thinking_level?.newValue)) {
+        const nextModel = changes.gemini_model?.newValue && VALID_FREE_MODEL_IDS.includes(changes.gemini_model.newValue)
+          ? changes.gemini_model.newValue
+          : (selectSetupModel?.value || DEFAULT_FREE_MODEL);
+        if (selectSetupModel && selectSetupModel.value !== nextModel) {
+          selectSetupModel.value = nextModel;
+        }
+        const nextLevel = changes.gemini_thinking_level?.newValue || selectSetupThinking?.value;
+        this._renderThinkingOptions(nextModel, nextLevel);
       }
-    } catch {}
+    });
 
     inputKey.addEventListener('mousedown', (e) => {
       e.stopPropagation();
@@ -997,7 +993,7 @@ class ApiKeyManager {
         return;
       }
 
-      const currentKeysRes = await new Promise((r) => chrome.runtime.sendMessage({ action: 'getGeminiApiKeys' }, r));
+      const currentKeysRes = await Storage.sendMessage({ action: 'getGeminiApiKeys' }, null);
       if (currentKeysRes?.keys?.includes(keyVal)) {
         Toast.warning('API Key ini sudah tersimpan di dalam daftar.');
         return;
@@ -1006,26 +1002,26 @@ class ApiKeyManager {
       btnAddKey.disabled = true;
       btnAddKey.textContent = 'Memverifikasi...';
 
-      chrome.runtime.sendMessage({
+      const res = await Storage.sendMessage({
         action: 'addGeminiApiKey',
         apiKey: keyVal
-      }, async (res) => {
-        btnAddKey.disabled = false;
-        btnAddKey.textContent = 'Tambah & Uji Key';
+      }, { valid: false, message: 'Ekstensi baru dimuat ulang. Silakan refresh halaman lalu coba lagi.' });
 
-        if (res && res.valid) {
-          inputKey.value = '';
-          await Storage.set({ mentari_onboarding_completed: true });
-          Toast.success('API Key valid tersimpan. Cek Model AI Default lalu klik Simpan & Selesai.');
-          await this._loadAndRenderKeys();
+      btnAddKey.disabled = false;
+      btnAddKey.textContent = 'Tambah & Uji Key';
 
-          window.dispatchEvent(new CustomEvent('gemini-api-key-updated', {
-            detail: { apiKey: keyVal }
-          }));
-        } else {
-          Toast.error(res ? res.message : 'Verifikasi API Key gagal.');
-        }
-      });
+      if (res && res.valid) {
+        inputKey.value = '';
+        await Storage.set({ mentari_onboarding_completed: true });
+        Toast.success('API Key valid tersimpan. Cek Model AI Default lalu klik Simpan & Selesai.');
+        await this._loadAndRenderKeys();
+
+        window.dispatchEvent(new CustomEvent('gemini-api-key-updated', {
+          detail: { apiKey: keyVal }
+        }));
+      } else {
+        Toast.error(res ? res.message : 'Verifikasi API Key gagal.');
+      }
     });
 
     this._applyTheme();
@@ -1094,88 +1090,86 @@ class ApiKeyManager {
     const countBadge = this.shadow.getElementById('keys-count-badge');
     if (!container) return;
 
-    chrome.runtime.sendMessage({ action: 'getGeminiApiKeys' }, (res) => {
-      const keys = res?.keys || [];
-      const activeKey = res?.activeKey || keys[0] || '';
+    const res = await Storage.sendMessage({ action: 'getGeminiApiKeys' }, null);
+    if (!res && !Storage.isContextValid()) return;
+    const keys = res?.keys || [];
+    const activeKey = res?.activeKey || keys[0] || '';
 
-      if (countBadge) {
-        countBadge.textContent = `${keys.length} Key`;
+    if (countBadge) {
+      countBadge.textContent = `${keys.length} Key`;
+    }
+    this._updateFooterState(keys.length);
+
+    if (keys.length === 0) {
+      container.innerHTML = `
+        <div class="empty-keys">
+          Belum ada API Key tersimpan. Masukkan key Gemini agar asisten dapat bekerja.
+        </div>
+      `;
+      return;
+    }
+
+    container.innerHTML = '';
+    keys.forEach((key) => {
+      const isPrimary = key === activeKey;
+      const itemDiv = document.createElement('div');
+      itemDiv.className = `key-item ${isPrimary ? 'active' : ''}`;
+
+      itemDiv.innerHTML = `
+        <div class="key-left">
+          <span class="key-badge ${isPrimary ? 'primary' : 'backup'}">
+            ${isPrimary ? 'Utama' : 'Cadangan'}
+          </span>
+          <span class="key-code" title="${key}">${this._maskKey(key)}</span>
+        </div>
+        <div class="key-actions">
+          ${!isPrimary ? `
+            <button class="key-btn btn-set-primary" data-key="${key}" title="Jadikan API Key Utama">Utamakan</button>
+          ` : ''}
+          <button class="key-btn btn-delete" data-key="${key}" title="Hapus API Key ini" aria-label="Hapus Key">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="3 6 5 6 21 6"></polyline>
+              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+            </svg>
+          </button>
+        </div>
+      `;
+
+      const btnSet = itemDiv.querySelector('.btn-set-primary');
+      if (btnSet) {
+        btnSet.addEventListener('click', async () => {
+          const setRes = await Storage.sendMessage({
+            action: 'setActiveGeminiApiKey',
+            apiKey: key
+          }, null);
+          if (setRes && setRes.success) {
+            Toast.success('API Key utama berhasil diperbarui.');
+            this._loadAndRenderKeys();
+            window.dispatchEvent(new CustomEvent('gemini-api-key-updated', {
+              detail: { apiKey: key }
+            }));
+          }
+        });
       }
-      this._updateFooterState(keys.length);
 
-      if (keys.length === 0) {
-        container.innerHTML = `
-          <div class="empty-keys">
-            Belum ada API Key tersimpan. Masukkan key Gemini agar asisten dapat bekerja.
-          </div>
-        `;
-        return;
+      const btnDel = itemDiv.querySelector('.btn-delete');
+      if (btnDel) {
+        btnDel.addEventListener('click', async () => {
+          const delRes = await Storage.sendMessage({
+            action: 'removeGeminiApiKey',
+            apiKey: key
+          }, null);
+          if (delRes && delRes.success) {
+            Toast.info('API Key telah dihapus.');
+            this._loadAndRenderKeys();
+            window.dispatchEvent(new CustomEvent('gemini-api-key-updated', {
+              detail: { apiKey: delRes.activeKey }
+            }));
+          }
+        });
       }
 
-      container.innerHTML = '';
-      keys.forEach((key) => {
-        const isPrimary = key === activeKey;
-        const itemDiv = document.createElement('div');
-        itemDiv.className = `key-item ${isPrimary ? 'active' : ''}`;
-
-        itemDiv.innerHTML = `
-          <div class="key-left">
-            <span class="key-badge ${isPrimary ? 'primary' : 'backup'}">
-              ${isPrimary ? 'Utama' : 'Cadangan'}
-            </span>
-            <span class="key-code" title="${key}">${this._maskKey(key)}</span>
-          </div>
-          <div class="key-actions">
-            ${!isPrimary ? `
-              <button class="key-btn btn-set-primary" data-key="${key}" title="Jadikan API Key Utama">Utamakan</button>
-            ` : ''}
-            <button class="key-btn btn-delete" data-key="${key}" title="Hapus API Key ini" aria-label="Hapus Key">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <polyline points="3 6 5 6 21 6"></polyline>
-                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-              </svg>
-            </button>
-          </div>
-        `;
-
-        const btnSet = itemDiv.querySelector('.btn-set-primary');
-        if (btnSet) {
-          btnSet.addEventListener('click', () => {
-            chrome.runtime.sendMessage({
-              action: 'setActiveGeminiApiKey',
-              apiKey: key
-            }, (setRes) => {
-              if (setRes && setRes.success) {
-                Toast.success('API Key utama berhasil diperbarui.');
-                this._loadAndRenderKeys();
-                window.dispatchEvent(new CustomEvent('gemini-api-key-updated', {
-                  detail: { apiKey: key }
-                }));
-              }
-            });
-          });
-        }
-
-        const btnDel = itemDiv.querySelector('.btn-delete');
-        if (btnDel) {
-          btnDel.addEventListener('click', () => {
-            chrome.runtime.sendMessage({
-              action: 'removeGeminiApiKey',
-              apiKey: key
-            }, (delRes) => {
-              if (delRes && delRes.success) {
-                Toast.info('API Key telah dihapus.');
-                this._loadAndRenderKeys();
-                window.dispatchEvent(new CustomEvent('gemini-api-key-updated', {
-                  detail: { apiKey: delRes.activeKey }
-                }));
-              }
-            });
-          });
-        }
-
-        container.appendChild(itemDiv);
-      });
+      container.appendChild(itemDiv);
     });
   }
 

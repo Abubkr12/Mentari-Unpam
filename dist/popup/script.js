@@ -9,6 +9,8 @@
         } else if (res?.mentari_theme === "dark") {
           document.body.classList.add("theme-dark");
           document.body.classList.remove("theme-light");
+        } else {
+          document.body.classList.remove("theme-light", "theme-dark");
         }
       });
     } catch {

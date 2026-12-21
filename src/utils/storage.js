@@ -19,6 +19,47 @@ export const Storage = {
   },
 
   /**
+   * Wrapper aman untuk chrome.runtime.sendMessage agar kebal terhadap "Extension context invalidated"
+   */
+  async sendMessage(payload, fallback = null) {
+    return new Promise((resolve) => {
+      try {
+        if (!this.isContextValid() || !chrome.runtime?.sendMessage) {
+          resolve(fallback);
+          return;
+        }
+        chrome.runtime.sendMessage(payload, (response) => {
+          try {
+            if (chrome.runtime?.lastError) {
+              resolve(fallback);
+              return;
+            }
+          } catch {
+            resolve(fallback);
+            return;
+          }
+          resolve(response !== undefined ? response : fallback);
+        });
+      } catch {
+        resolve(fallback);
+      }
+    });
+  },
+
+  /**
+   * Wrapper aman untuk chrome.storage.onChanged.addListener
+   */
+  onChanged(listener) {
+    try {
+      if (this.isContextValid() && chrome.storage?.onChanged?.addListener) {
+        chrome.storage.onChanged.addListener(listener);
+        return true;
+      }
+    } catch {}
+    return false;
+  },
+
+  /**
    * Mengambil satu atau beberapa nilai dari chrome.storage.local
    */
   async get(keys, defaults = {}) {
@@ -56,6 +97,7 @@ export const Storage = {
       try {
         if (this.isContextValid() && chrome.storage && chrome.storage.local) {
           chrome.storage.local.set(items, () => {
+            try { void chrome.runtime?.lastError; } catch {}
             // Isolasi penuh: TIDAK menduplikasi kredensial atau state privat ke window.localStorage
             resolve(true);
           });
@@ -77,7 +119,10 @@ export const Storage = {
     return new Promise((resolve) => {
       try {
         if (this.isContextValid() && chrome.storage && chrome.storage.local) {
-          chrome.storage.local.remove(keys, () => resolve(true));
+          chrome.storage.local.remove(keys, () => {
+            try { void chrome.runtime?.lastError; } catch {}
+            resolve(true);
+          });
         } else {
           const keyList = Array.isArray(keys) ? keys : [keys];
           keyList.forEach(k => {

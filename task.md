@@ -1,9 +1,16 @@
 # Task List: Investigasi & Audit Ekstensi Mentari Unpam v2.0
 
 ## Aktif / Rencana Mendatang
-- [ ] Uji coba lokal paket `v2.2.0` (`dist/` & `release/Mentari-Unpam-v2.2.0-extension.zip`) di Chrome pada portal Mentari sebelum publish GitHub/GitLab release.
+- [ ] Diskusi keputusan opsi CLI Updater lintas direktori (auto-detect path dari Chrome/Edge/Brave Preferences tanpa Administrator vs tetap pakai alur `.zip` manual).
 
 ## Arsip
+- [x] Rilis `v2.3.0` (My UNPAM Hub, Asisten Kuesioner KHS, Gemini Gen-4, Sinkronisasi Tema/Pengaturan, Animasi MOTION 2 & Dokumentasi Lengkap):
+  1. **My UNPAM Hub & Compact Action Bar (`src/content/presensi.js`, `src/utils/settings-panel.js`)**: Bar navigasi ringkas draggable (`Presensi`, `Kuesioner KHS`, `Pengaturan`) dengan tema Light/Dark terpadu dan modal 2-tab (`Rekap Presensi` + `Pengaturan` sinkron penuh dengan Mentari dan Popup).
+  2. **Asisten Kuesioner KHS (`src/content/QuickSurvey.js`, `src/utils/khs-survey-helper.js`)**: HUD draggable dengan `Antrean Mata Kuliah` (checkbox + drag-and-drop spasial + tombol panah FLIP + auto-sync kartu ringkasan Prioritas #1), 5 mode penilaian (`1..4` kilat + `AI` proporsional/ketat dengan log alasan per tahap), catatan AI per matkul terikat antrean tercentang / fallback umum, `Auto-Simpan` terpisah (default nonaktif di Mode AI), dan transisi halus `MOTION 2` (`grid-template-rows`, `prefers-reduced-motion`).
+  3. **Model Gemini Free Tier & Stabilitas (`src/utils/models.js`, `src/utils/storage.js`, `src/utils/theme.js`)**: Default `gemini-3.5-flash-lite` + tambahan `gemini-helium` (Gen-4, 5 level effort), tema adaptif `system` / `light` / `dark`, serta wrapper defensif `Storage.sendMessage` dan `Storage.onChanged` untuk mencegah `Extension context invalidated`.
+  4. **Panduan Lengkap & Rilis (`README.md`, `package.json`, `manifest.json`)**: Pembaruan README v2.3.0 dengan panduan penggunaan menyeluruh (Setup, Kuis & Evaluasi, Forum, Ujian, Mata Kuliah/Mahasiswa, My UNPAM KHS, Pengaturan) serta rilis GitHub & GitLab `v2.3.0`.
+- [x] Perbaikan Lembar Jawaban UNPAM & Rilis `v2.2.1` - `v2.2.2`:
+  - Auto-detect nomor semester mahasiswa dari kode kelas UNPAM, auto-detect Program Studi dari API/kode PDDIKTI, penyeragaman format kop bergaris folio & font Trebuchet MS resmi UNPAM, penghapusan inline script CSP error pada jendela cetak, dan perapian toast notifikasi pembaruan.
 - [x] Implementasi Fitur `v2.2.0` (Deteksi Ujian UTS/UAS + Cetak Kop Lembar Jawaban UNPAM + Smart Update Checker):
   1. **Deteksi Ujian & Status Assignment (`src/utils/exam-parser.js`, `course-parser.js`, `token.js`)**: Ekstraksi section `UTS`/`UAS` terpisah dari progres pertemuan reguler, lazy sync `GET /api/assignment/{id}`, deteksi periode aktif bebas false-positive arsip UTS lama, Top Banner, dan Tab dinamis `Ujian` (termasuk `Unduh Soal`, `Buka Assignment`, preview instruksi, dan dukungan tema Terang/Gelap).
   2. **Generator Kop Lembar Jawaban UNPAM (`src/assets/unpam-logo.png`, `src/utils/unpam-logo-data.js`, `src/utils/answer-sheet-generator.js`)**: Ekstraksi logo resmi UNPAM dari PDF template serta generator cetak A4 (`Kop Bergaris` & `Kop Polos`) dengan kop identitas terisi otomatis, ruang jawab kosong untuk tulis tangan, dan fallback binding tahan CSP.

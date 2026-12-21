@@ -1,5 +1,5 @@
 // src/utils/models.js
-var DEFAULT_FREE_MODEL = "gemini-4-hydrogen";
+var DEFAULT_FREE_MODEL = "gemini-3.5-flash-lite";
 var THINKING_LEVEL_META = {
   minimal: { id: "minimal", label: "Minimal (Tercepat)", shortLabel: "Minimal", timeoutMs: 18e3 },
   low: { id: "low", label: "Low (Cepat & Hemat)", shortLabel: "Low", timeoutMs: 18e3 },
@@ -9,10 +9,26 @@ var THINKING_LEVEL_META = {
 };
 var ACTIVE_FREE_MODELS = [
   {
+    id: "gemini-3.5-flash-lite",
+    name: "Gemini 3.5 Flash-Lite",
+    label: "Gemini 3.5 Flash-Lite (Rekomendasi Utama - Kuota Tinggi)",
+    desc: "Model ringan untuk eksekusi berulang dengan kuota harian tinggi di Free Tier",
+    thinkingLevels: ["minimal", "low", "medium", "high"],
+    defaultThinkingLevel: "minimal"
+  },
+  {
+    id: "gemini-helium",
+    name: "Gemini Helium",
+    label: "Gemini Helium (Baru Gen-4 - Cepat & 5 Level Effort)",
+    desc: "Generasi 4 terbaru gratis di AI Studio, konteks 1M token, mendukung 5 level effort dari minimal sampai xhigh",
+    thinkingLevels: ["minimal", "low", "medium", "high", "xhigh"],
+    defaultThinkingLevel: "low"
+  },
+  {
     id: "gemini-4-hydrogen",
     name: "Gemini 4 Hydrogen",
-    label: "Gemini 4 Hydrogen (Terbaru - Rekomendasi Free Tier)",
-    desc: "Generasi 4 terbaru gratis di AI Studio, konteks 1M token, akurasi & kecepatan tinggi",
+    label: "Gemini 4 Hydrogen (Gen-4 Seimbang)",
+    desc: "Generasi 4 gratis di AI Studio, konteks 1M token, akurasi dan kecepatan seimbang",
     thinkingLevels: ["low", "medium", "high", "xhigh"],
     defaultThinkingLevel: "low"
   },
@@ -29,14 +45,6 @@ var ACTIVE_FREE_MODELS = [
     name: "Gemini 3.6 Flash",
     label: "Gemini 3.6 Flash (Seimbang)",
     desc: "Seimbang antara kecepatan respon dan pemahaman teks",
-    thinkingLevels: ["minimal", "low", "medium", "high"],
-    defaultThinkingLevel: "minimal"
-  },
-  {
-    id: "gemini-3.5-flash-lite",
-    name: "Gemini 3.5 Flash-Lite",
-    label: "Gemini 3.5 Flash-Lite (Kuota Tinggi)",
-    desc: "Model ringan untuk eksekusi berulang dengan kuota harian tinggi",
     thinkingLevels: ["minimal", "low", "medium", "high"],
     defaultThinkingLevel: "minimal"
   },
@@ -163,8 +171,8 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     case "getAvailableModels":
       chrome.storage.local.get(["available_models", "gemini_model"], (data) => {
         const storedModels = Array.isArray(data.available_models) ? data.available_models : [];
-        const hasValidList = storedModels.some((m) => m.id === "gemini-4-hydrogen");
-        const resolvedModel = ACTIVE_FREE_MODEL_IDS.includes(data.gemini_model) ? data.gemini_model : "gemini-4-hydrogen";
+        const hasValidList = storedModels.some((m) => m.id === "gemini-helium") && storedModels.some((m) => m.id === DEFAULT_FREE_MODEL);
+        const resolvedModel = ACTIVE_FREE_MODEL_IDS.includes(data.gemini_model) ? data.gemini_model : DEFAULT_FREE_MODEL;
         sendResponse({
           models: hasValidList ? storedModels : GEMINI_MODELS_DEFAULT,
           activeModel: resolvedModel
@@ -381,7 +389,7 @@ async function handleGetModelTelemetry() {
     loadAndPruneTelemetry(),
     chrome.storage.local.get(["gemini_model", "geminiApiKey", "geminiApiKeys"])
   ]);
-  const activeModel = ACTIVE_FREE_MODEL_IDS.includes(store.gemini_model) ? store.gemini_model : "gemini-4-hydrogen";
+  const activeModel = ACTIVE_FREE_MODEL_IDS.includes(store.gemini_model) ? store.gemini_model : DEFAULT_FREE_MODEL;
   const hasKey = Boolean(store.geminiApiKey || Array.isArray(store.geminiApiKeys) && store.geminiApiKeys.length > 0);
   return {
     models: GEMINI_MODELS_DEFAULT,
@@ -429,24 +437,17 @@ async function handleCheckModelsHealth() {
   }
 }
 function resolveUpstreamModel(modelId) {
-  if (!modelId) return "gemini-4-hydrogen";
-  const activeFreeModels = [
-    "gemini-4-hydrogen",
-    "gemini-3.8-flash",
-    "gemini-3.6-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite",
-    "gemini-3-flash-preview"
-  ];
-  if (activeFreeModels.includes(modelId)) {
+  if (!modelId) return DEFAULT_FREE_MODEL;
+  if (ACTIVE_FREE_MODEL_IDS.includes(modelId)) {
     return modelId;
   }
+  if (modelId === "gemini-4-argon") return "gemini-helium";
   if (modelId === "gemini-2.5-flash") return "gemini-3.8-flash";
   if (modelId === "gemini-2.5-flash-lite") return "gemini-3.5-flash-lite";
   if (modelId === "gemini-3-flash") return "gemini-3-flash-preview";
   if (modelId === "gemini-3.5-flash") return "gemini-3.6-flash";
   if (modelId === "gemini-3.7-flash") return "gemini-3.8-flash";
-  return "gemini-4-hydrogen";
+  return DEFAULT_FREE_MODEL;
 }
 function getThinkingConfigForModel(modelId, preferredLevel = null) {
   if (!modelId) return null;
@@ -615,7 +616,7 @@ async function handleGenerateContent({ prompt, systemInstruction = "", model = n
   }
   let fallbackLastError = "";
   if (allowCrossModelFallback && primaryAttempt.canFallback) {
-    const fallbackCandidates = ["gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flash"].filter((m) => m !== targetEngineModel).slice(0, 2);
+    const fallbackCandidates = ["gemini-3.5-flash-lite", "gemini-helium", "gemini-4-hydrogen", "gemini-3.1-flash-lite", "gemini-3.6-flash"].filter((m) => m !== targetEngineModel).slice(0, 2);
     for (const fbEngine of fallbackCandidates) {
       const fbAttempt = await invokeModelAcrossKeys({
         modelId: fbEngine,

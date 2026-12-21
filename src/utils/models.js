@@ -3,7 +3,7 @@
  * Sumber: https://aistudio.google.com/docs/models & https://aistudio.google.com/docs/pricing
  */
 
-export const DEFAULT_FREE_MODEL = 'gemini-4-hydrogen';
+export const DEFAULT_FREE_MODEL = 'gemini-3.5-flash-lite';
 
 export const THINKING_LEVEL_META = {
   minimal: { id: 'minimal', label: 'Minimal (Tercepat)', shortLabel: 'Minimal', timeoutMs: 18000 },
@@ -15,10 +15,26 @@ export const THINKING_LEVEL_META = {
 
 export const ACTIVE_FREE_MODELS = [
   {
+    id: 'gemini-3.5-flash-lite',
+    name: 'Gemini 3.5 Flash-Lite',
+    label: 'Gemini 3.5 Flash-Lite (Rekomendasi Utama - Kuota Tinggi)',
+    desc: 'Model ringan untuk eksekusi berulang dengan kuota harian tinggi di Free Tier',
+    thinkingLevels: ['minimal', 'low', 'medium', 'high'],
+    defaultThinkingLevel: 'minimal'
+  },
+  {
+    id: 'gemini-helium',
+    name: 'Gemini Helium',
+    label: 'Gemini Helium (Baru Gen-4 - Cepat & 5 Level Effort)',
+    desc: 'Generasi 4 terbaru gratis di AI Studio, konteks 1M token, mendukung 5 level effort dari minimal sampai xhigh',
+    thinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+    defaultThinkingLevel: 'low'
+  },
+  {
     id: 'gemini-4-hydrogen',
     name: 'Gemini 4 Hydrogen',
-    label: 'Gemini 4 Hydrogen (Terbaru - Rekomendasi Free Tier)',
-    desc: 'Generasi 4 terbaru gratis di AI Studio, konteks 1M token, akurasi & kecepatan tinggi',
+    label: 'Gemini 4 Hydrogen (Gen-4 Seimbang)',
+    desc: 'Generasi 4 gratis di AI Studio, konteks 1M token, akurasi dan kecepatan seimbang',
     thinkingLevels: ['low', 'medium', 'high', 'xhigh'],
     defaultThinkingLevel: 'low'
   },
@@ -35,14 +51,6 @@ export const ACTIVE_FREE_MODELS = [
     name: 'Gemini 3.6 Flash',
     label: 'Gemini 3.6 Flash (Seimbang)',
     desc: 'Seimbang antara kecepatan respon dan pemahaman teks',
-    thinkingLevels: ['minimal', 'low', 'medium', 'high'],
-    defaultThinkingLevel: 'minimal'
-  },
-  {
-    id: 'gemini-3.5-flash-lite',
-    name: 'Gemini 3.5 Flash-Lite',
-    label: 'Gemini 3.5 Flash-Lite (Kuota Tinggi)',
-    desc: 'Model ringan untuk eksekusi berulang dengan kuota harian tinggi',
     thinkingLevels: ['minimal', 'low', 'medium', 'high'],
     defaultThinkingLevel: 'minimal'
   },

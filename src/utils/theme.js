@@ -16,36 +16,46 @@ export const ThemeHelper = {
     return 'light';
   },
 
-  async getEffectiveTheme() {
+  async getThemePreference() {
     try {
       const res = await Storage.get('mentari_theme', { mentari_theme: null });
       const saved = res?.mentari_theme;
-      if (saved === 'light' || saved === 'dark') {
-        return saved;
-      }
+      if (saved === 'light' || saved === 'dark') return saved;
     } catch {}
-    return this.detectSystemTheme();
+    return 'system';
+  },
+
+  async getEffectiveTheme() {
+    const pref = await this.getThemePreference();
+    return pref === 'system' ? this.detectSystemTheme() : pref;
+  },
+
+  async setThemePreference(pref) {
+    const normalized = (pref === 'light' || pref === 'dark') ? pref : 'system';
+    await Storage.set({ mentari_theme: normalized });
+    const effective = normalized === 'system' ? this.detectSystemTheme() : normalized;
+    try {
+      window.dispatchEvent(new CustomEvent('mentari-theme-changed', {
+        detail: { theme: effective, preference: normalized }
+      }));
+    } catch {}
+    return effective;
   },
 
   async setManualTheme(theme) {
-    if (theme !== 'light' && theme !== 'dark') return;
-    await Storage.set({ mentari_theme: theme });
-    try {
-      window.dispatchEvent(new CustomEvent('mentari-theme-changed', { detail: { theme } }));
-    } catch {}
+    return this.setThemePreference(theme);
   },
 
   watchTheme(callback) {
     if (typeof callback !== 'function') return;
 
-    // 1. Pantau perubahan tema OS / Browser jika user belum mengunci tema manual
     try {
       if (typeof window !== 'undefined' && window.matchMedia) {
         const mq = window.matchMedia('(prefers-color-scheme: dark)');
         const onMediaChange = async () => {
-          const res = await Storage.get('mentari_theme', { mentari_theme: null });
-          if (!res?.mentari_theme) {
-            callback(this.detectSystemTheme());
+          const pref = await this.getThemePreference();
+          if (pref === 'system') {
+            callback(this.detectSystemTheme(), 'system');
           }
         };
         if (mq.addEventListener) mq.addEventListener('change', onMediaChange);
@@ -53,23 +63,21 @@ export const ThemeHelper = {
       }
     } catch {}
 
-    // 2. Pantau event internal antar content script
     try {
       window.addEventListener('mentari-theme-changed', (e) => {
-        if (e.detail?.theme) callback(e.detail.theme);
+        if (e.detail?.theme) {
+          callback(e.detail.theme, e.detail.preference || e.detail.theme);
+        }
       });
     } catch {}
 
-    // 3. Pantau perubahan chrome.storage lintas tab/popup
-    try {
-      if (Storage.isContextValid() && chrome.storage?.onChanged) {
-        chrome.storage.onChanged.addListener((changes, area) => {
-          if (area === 'local' && changes.mentari_theme?.newValue) {
-            callback(changes.mentari_theme.newValue);
-          }
-        });
-      }
-    } catch {}
+    Storage.onChanged((changes, area) => {
+      if (area !== 'local' || !changes.mentari_theme) return;
+      const raw = changes.mentari_theme.newValue;
+      const pref = (raw === 'light' || raw === 'dark') ? raw : 'system';
+      const effective = pref === 'system' ? this.detectSystemTheme() : pref;
+      callback(effective, pref);
+    });
   }
 };
 

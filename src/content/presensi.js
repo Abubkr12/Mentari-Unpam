@@ -1,59 +1,59 @@
 /**
- * Mentari Mod Modern Edition - Presensi Tracker (MyUnpam)
- * Menampilkan rekap kehadiran perkuliahan mahasiswa secara real-time via API resmi MyUnpam.
- * Dilengkapi:
- * 1. Foto profil asli mahasiswa dari portal MyUnpam
- * 2. Dua Penghitungan Kehadiran (Kehadiran Berjalan Realistis vs Progres Akumulasi Semester)
- * 3. 75% UAS Target Gauge & Marker
- * 4. Unified Floating Dock
- * 5. Single-Open Exclusive Accordion
+ * Mentari Mod Modern Edition - My UNPAM Hub & Compact Action Bar
+ * Menampilkan rekap kehadiran mahasiswa real-time dan panel Pengaturan sinkron dengan Mentari.
  */
 
 import { Storage } from '../utils/storage.js';
 import { UnpamAuth } from '../utils/unpam-auth.js';
 import { Toast } from '../utils/toast.js';
 import { ThemeHelper, getBrandSvgMarkup } from '../utils/theme.js';
+import { getSettingsPanelCss, renderSettingsPanelHtml, mountSettingsPanel } from '../utils/settings-panel.js';
 
 class PresensiTracker {
   constructor() {
     this.host = null;
     this.shadow = null;
+    this.dockHost = null;
     this.dockShadow = null;
     this.coursesData = [];
     this.mentariCache = null;
     this.studentPhotoUrl = null;
+    this.activeHubTab = 'presensi';
+    this.jadwalLoaded = false;
+    this.settingsController = null;
     this.currentTheme = ThemeHelper.detectSystemTheme();
     this._init();
   }
 
   async _init() {
-    console.log('[Mentari Mod] Presensi Tracker & Unified Dock aktif di MyUnpam.');
-
     try {
       this.currentTheme = await ThemeHelper.getEffectiveTheme();
-      this._applyTheme();
       ThemeHelper.watchTheme((newTheme) => {
         this.currentTheme = newTheme;
         this._applyTheme();
       });
     } catch {}
 
-    // Pasang sniffer auth
     UnpamAuth.installLiveSniffer();
-
-    // Injeksi main-sniffer jika belum ada
     this._injectMainSniffer();
 
-    // Dengarkan event eksternal pembuka modal
     window.addEventListener('mentari-presensi-popup', () => {
-      this.openModal();
+      this.openModal('presensi');
+    });
+    window.addEventListener('mentari-myunpam-settings', () => {
+      this.openModal('settings');
     });
 
-    // Pasang Unified Floating Dock di pojok kanan bawah MyUnpam
-    this._injectUnifiedDock();
-
-    // Coba scan foto profil mahasiswa secara preemptive dari DOM MyUnpam
+    await this._injectUnifiedDock();
+    this._applyTheme();
     this._tryExtractStudentPhoto();
+  }
+
+  _getThemeIconMarkup() {
+    if (this.currentTheme === 'dark') {
+      return '<svg width="16" height="16" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>';
+    }
+    return '<svg width="16" height="16" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
   }
 
   _applyTheme() {
@@ -64,6 +64,13 @@ class PresensiTracker {
     if (this.shadow) {
       this.shadow.querySelector('.overlay')?.classList.toggle('theme-light', isLight);
       this.shadow.querySelector('.modal')?.classList.toggle('theme-light', isLight);
+      const themeBtn = this.shadow.getElementById('btn-hub-theme');
+      if (themeBtn) {
+        themeBtn.innerHTML = this._getThemeIconMarkup();
+        const label = isLight ? 'Ganti ke Mode Gelap' : 'Ganti ke Mode Terang';
+        themeBtn.setAttribute('aria-label', label);
+        themeBtn.title = label;
+      }
     }
   }
 
@@ -140,19 +147,45 @@ class PresensiTracker {
     return null;
   }
 
-  _injectUnifiedDock() {
+  _clampDockPosition(left, top) {
+    const rect = this.dockHost?.getBoundingClientRect() || { width: 320, height: 48 };
+    const maxLeft = Math.max(12, window.innerWidth - rect.width - 12);
+    const maxTop = Math.max(12, window.innerHeight - rect.height - 12);
+    return {
+      left: Math.max(12, Math.min(maxLeft, Math.round(left))),
+      top: Math.max(12, Math.min(maxTop, Math.round(top)))
+    };
+  }
+
+  _applyDockPosition(pos) {
+    if (!this.dockHost) return;
+    if (!pos || !Number.isFinite(pos.left) || !Number.isFinite(pos.top)) {
+      this.dockHost.style.left = '20px';
+      this.dockHost.style.bottom = '20px';
+      this.dockHost.style.top = 'auto';
+      this.dockHost.style.right = 'auto';
+      return;
+    }
+    const clamped = this._clampDockPosition(pos.left, pos.top);
+    this.dockHost.style.left = `${clamped.left}px`;
+    this.dockHost.style.top = `${clamped.top}px`;
+    this.dockHost.style.bottom = 'auto';
+    this.dockHost.style.right = 'auto';
+  }
+
+  async _injectUnifiedDock() {
     if (document.getElementById('mentari-myunpam-dock-host')) return;
 
-    // Bersihkan legacy floating button jika sempat terpasang
     document.getElementById('mentari-presensi-trigger-host')?.remove();
     document.getElementById('mentari-survey-btn-host')?.remove();
 
     const host = document.createElement('div');
     host.id = 'mentari-myunpam-dock-host';
     host.style.position = 'fixed';
-    host.style.bottom = '24px';
-    host.style.right = '24px';
+    host.style.bottom = '20px';
+    host.style.left = '20px';
     host.style.zIndex = '2147483640';
+    this.dockHost = host;
 
     const shadow = host.attachShadow({ mode: 'closed' });
     this.dockShadow = shadow;
@@ -169,115 +202,113 @@ class PresensiTracker {
       .dock-container {
         display: inline-flex;
         align-items: center;
-        gap: 8px;
-        padding: 6px 8px;
-        background: rgba(20, 21, 25, 0.94);
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
-        border: 1px solid rgba(255, 255, 255, 0.12);
-        border-radius: 9999px;
-        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+        gap: 6px;
+        padding: 5px;
+        background: #14161a;
+        border: 1px solid #2e3440;
+        border-radius: 12px;
+        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.4);
         user-select: none;
-        transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.2s ease, border-color 0.2s ease;
-      }
-      .dock-container:hover {
-        transform: translateY(-2px);
-        box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
       }
       .dock-container.theme-light {
-        background: rgba(255, 255, 255, 0.96);
+        background: #ffffff;
         border-color: #cbd5e1;
-        box-shadow: 0 12px 30px rgba(15, 23, 42, 0.14);
+        box-shadow: 0 10px 26px rgba(15, 23, 42, 0.14);
       }
-      .dock-container.theme-light:hover {
-        box-shadow: 0 16px 36px rgba(15, 23, 42, 0.18);
-      }
-      .dock-brand {
-        display: flex;
+      .dock-grip {
+        display: inline-flex;
         align-items: center;
-        gap: 6px;
-        padding: 4px 10px 4px 8px;
-        background: rgba(245, 158, 11, 0.14);
-        border: 1px solid rgba(245, 158, 11, 0.28);
-        border-radius: 9999px;
-      }
-      .dock-container.theme-light .dock-brand {
-        background: #eff6ff;
-        border-color: #bfdbfe;
-      }
-      .dock-brand-icon {
+        gap: 4px;
+        padding: 6px 6px 6px 7px;
         color: #f59e0b;
-        display: flex;
+        cursor: grab;
+        border-radius: 8px;
+        touch-action: none;
+      }
+      .dock-grip:active {
+        cursor: grabbing;
+      }
+      .dock-grip-dots {
+        color: #a1aebf;
+        display: inline-flex;
         align-items: center;
       }
-      .dock-brand-text {
-        font-size: 11px;
-        font-weight: 800;
-        letter-spacing: 0.5px;
-        color: #f59e0b;
+      .dock-container.theme-light .dock-grip {
+        color: #b45309;
       }
-      .dock-container.theme-light .dock-brand-text {
-        color: #1e3a8a;
+      .dock-container.theme-light .dock-grip-dots {
+        color: #64748b;
       }
       .dock-divider {
         width: 1px;
-        height: 18px;
-        background: rgba(255, 255, 255, 0.12);
+        height: 20px;
+        background: #2e3440;
       }
       .dock-container.theme-light .dock-divider {
         background: #e2e8f0;
       }
       .dock-btn {
-        border: none;
-        padding: 8px 14px;
-        border-radius: 9999px;
+        border: 1px solid #2e3440;
+        background: #1c1f26;
+        color: #f8fafc;
+        padding: 7px 11px;
+        border-radius: 8px;
         font-size: 12px;
-        font-weight: 700;
+        font-weight: 600;
         cursor: pointer;
-        display: flex;
+        display: inline-flex;
         align-items: center;
         gap: 6px;
-        transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
         white-space: nowrap;
+        transition: background-color 0.14s ease, border-color 0.14s ease;
       }
-      .dock-btn-presensi {
-        background: rgba(59, 130, 246, 0.18);
-        border: 1px solid rgba(59, 130, 246, 0.35);
-        color: #e0e7ff;
+      .dock-btn:hover {
+        background: #262b35;
+        border-color: #64748b;
       }
-      .dock-container.theme-light .dock-btn-presensi {
-        background: #eff6ff;
-        border-color: #bfdbfe;
-        color: #1e3a8a;
+      .dock-btn:active {
+        background: #2e3440;
       }
-      .dock-btn-presensi:hover {
+      .dock-btn.dock-btn-survey {
         background: #1e3a8a;
+        border-color: #1e3a8a;
+        color: #ffffff;
+      }
+      .dock-btn.dock-btn-survey:hover {
+        background: #1e40af;
         border-color: #1e40af;
-        color: #fff;
-        transform: translateY(-1px);
-        box-shadow: 0 4px 14px rgba(30, 58, 138, 0.35);
       }
-      .dock-btn-survey {
-        background: rgba(16, 185, 129, 0.18);
-        border: 1px solid rgba(16, 185, 129, 0.35);
-        color: #d1fae5;
+      .dock-btn.dock-btn-icon {
+        padding: 7px 8px;
       }
-      .dock-container.theme-light .dock-btn-survey {
-        background: #ecfdf5;
-        border-color: #a7f3d0;
-        color: #065f46;
+      .dock-container.theme-light .dock-btn {
+        background: #f8fafc;
+        border-color: #cbd5e1;
+        color: #0f172a;
       }
-      .dock-btn-survey:hover {
-        background: #059669;
-        border-color: #10b981;
-        color: #fff;
-        transform: translateY(-1px);
-        box-shadow: 0 4px 14px rgba(16, 185, 129, 0.35);
+      .dock-container.theme-light .dock-btn:hover {
+        background: #e2e8f0;
+        border-color: #94a3b8;
+      }
+      .dock-container.theme-light .dock-btn.dock-btn-survey {
+        background: #1e3a8a;
+        border-color: #1e3a8a;
+        color: #ffffff;
+      }
+      .dock-container.theme-light .dock-btn.dock-btn-survey:hover {
+        background: #1e40af;
+        border-color: #1e40af;
+      }
+      .dock-btn:focus-visible {
+        outline: 2px solid #f59e0b;
+        outline-offset: 2px;
+      }
+      .dock-container.theme-light .dock-btn:focus-visible {
+        outline-color: #1e3a8a;
       }
       .dock-btn:disabled {
-        opacity: 0.6;
+        opacity: 0.55;
         cursor: not-allowed;
-        transform: none !important;
       }
       @keyframes spin {
         from { transform: rotate(0deg); }
@@ -289,70 +320,148 @@ class PresensiTracker {
     `;
 
     const container = document.createElement('div');
-    container.className = 'dock-container';
+    container.className = `dock-container${this.currentTheme === 'light' ? ' theme-light' : ''}`;
     container.innerHTML = `
-      <div class="dock-brand">
-        <span class="dock-brand-icon">
-          ${getBrandSvgMarkup(18, true)}
+      <div class="dock-grip" id="dock-drag-handle" title="Tarik untuk memindahkan (klik ganda reset posisi)">
+        <span class="dock-grip-dots" aria-hidden="true">
+          <svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor">
+            <circle cx="2.5" cy="2.5" r="1.2"/>
+            <circle cx="7.5" cy="2.5" r="1.2"/>
+            <circle cx="2.5" cy="7" r="1.2"/>
+            <circle cx="7.5" cy="7" r="1.2"/>
+            <circle cx="2.5" cy="11.5" r="1.2"/>
+            <circle cx="7.5" cy="11.5" r="1.2"/>
+          </svg>
         </span>
-        <span class="dock-brand-text">MENTARI</span>
+        ${getBrandSvgMarkup(16)}
       </div>
       <div class="dock-divider"></div>
-      <button class="dock-btn dock-btn-presensi" id="btn-dock-presensi" type="button" title="Buka Rekap Kehadiran Kuliah">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <button class="dock-btn" id="btn-dock-presensi" type="button" title="Buka Rekap Kehadiran Kuliah">
+        <svg width="14" height="14" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
           <line x1="16" y1="2" x2="16" y2="6"></line>
           <line x1="8" y1="2" x2="8" y2="6"></line>
           <line x1="3" y1="10" x2="21" y2="10"></line>
         </svg>
-        <span>Rekap Presensi</span>
+        <span>Presensi</span>
       </button>
-      <button class="dock-btn dock-btn-survey" id="btn-dock-survey" type="button" title="Auto-Isi Survei Akademik MyUnpam">
-        <svg id="survey-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+      <button class="dock-btn dock-btn-survey" id="btn-dock-survey" type="button" title="Buka Panel Kuesioner Penilaian Dosen KHS">
+        <svg width="14" height="14" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
           <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
         </svg>
-        <span id="survey-label">Auto-Isi Survei</span>
+        <span>Kuesioner KHS</span>
+      </button>
+      <button class="dock-btn dock-btn-icon" id="btn-dock-settings" type="button" aria-label="Pengaturan Mentari Mod" title="Pengaturan (sinkron dengan Mentari)">
+        <svg width="15" height="15" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+        </svg>
       </button>
     `;
 
-    // Presensi button click
-    const btnPresensi = container.querySelector('#btn-dock-presensi');
-    btnPresensi.addEventListener('click', () => this.openModal());
-
-    // Auto-survey button click
-    const btnSurvey = container.querySelector('#btn-dock-survey');
-    const surveyLabel = container.querySelector('#survey-label');
-    const surveyIcon = container.querySelector('#survey-icon');
-
-    btnSurvey.addEventListener('click', async () => {
-      btnSurvey.disabled = true;
-      surveyLabel.textContent = 'Mengisi...';
-      surveyIcon.classList.add('spinning');
-
-      // Siarkan event ke QuickSurvey assistant
+    container.querySelector('#btn-dock-presensi')?.addEventListener('click', () => this.openModal('presensi'));
+    container.querySelector('#btn-dock-survey')?.addEventListener('click', () => {
       window.dispatchEvent(new CustomEvent('mentari-survey-trigger'));
-
-      setTimeout(() => {
-        btnSurvey.disabled = false;
-        surveyLabel.textContent = 'Auto-Isi Survei';
-        surveyIcon.classList.remove('spinning');
-      }, 2000);
     });
+    container.querySelector('#btn-dock-settings')?.addEventListener('click', () => this.openModal('settings'));
+
+    const gripEl = container.querySelector('#dock-drag-handle');
+    if (gripEl) {
+      let dragging = false;
+      let startX = 0;
+      let startY = 0;
+      let originLeft = 0;
+      let originTop = 0;
+
+      gripEl.addEventListener('pointerdown', (e) => {
+        dragging = true;
+        startX = e.clientX;
+        startY = e.clientY;
+        const rect = host.getBoundingClientRect();
+        originLeft = rect.left;
+        originTop = rect.top;
+        host.style.left = `${originLeft}px`;
+        host.style.top = `${originTop}px`;
+        host.style.bottom = 'auto';
+        host.style.right = 'auto';
+        try { gripEl.setPointerCapture(e.pointerId); } catch {}
+      });
+      gripEl.addEventListener('pointermove', (e) => {
+        if (!dragging) return;
+        this._applyDockPosition({
+          left: originLeft + (e.clientX - startX),
+          top: originTop + (e.clientY - startY)
+        });
+      });
+      const finishDrag = (e) => {
+        if (!dragging) return;
+        dragging = false;
+        try { gripEl.releasePointerCapture(e.pointerId); } catch {}
+        const rect = host.getBoundingClientRect();
+        Storage.set({ myunpam_dock_pos: { left: Math.round(rect.left), top: Math.round(rect.top) } });
+      };
+      gripEl.addEventListener('pointerup', finishDrag);
+      gripEl.addEventListener('pointercancel', finishDrag);
+      gripEl.addEventListener('dblclick', () => {
+        this._applyDockPosition(null);
+        Storage.remove('myunpam_dock_pos');
+      });
+    }
 
     shadow.appendChild(style);
     shadow.appendChild(container);
     document.body.appendChild(host);
+
+    const saved = await Storage.get('myunpam_dock_pos', { myunpam_dock_pos: null });
+    if (saved?.myunpam_dock_pos) {
+      this._applyDockPosition(saved.myunpam_dock_pos);
+    }
+    window.addEventListener('resize', () => {
+      if (this.dockHost && this.dockHost.style.top && this.dockHost.style.top !== 'auto') {
+        const rect = this.dockHost.getBoundingClientRect();
+        this._applyDockPosition({ left: rect.left, top: rect.top });
+      }
+    });
   }
 
-  async openModal() {
+  _switchHubTab(tabName) {
+    const nextTab = tabName === 'settings' ? 'settings' : 'presensi';
+    this.activeHubTab = nextTab;
+    if (!this.shadow) return;
+
+    this.shadow.querySelectorAll('[data-hub-tab]').forEach((btn) => {
+      const isMatch = btn.getAttribute('data-hub-tab') === nextTab;
+      btn.classList.toggle('active', isMatch);
+      btn.setAttribute('aria-selected', isMatch ? 'true' : 'false');
+    });
+
+    const presensiPane = this.shadow.getElementById('hub-pane-presensi');
+    const settingsPane = this.shadow.getElementById('hub-pane-settings');
+    const refreshBtn = this.shadow.getElementById('btn-refresh-presensi');
+
+    presensiPane?.classList.toggle('hidden', nextTab !== 'presensi');
+    settingsPane?.classList.toggle('hidden', nextTab !== 'settings');
+    refreshBtn?.classList.toggle('hidden', nextTab !== 'presensi');
+
+    if (nextTab === 'settings') {
+      this.settingsController?.refresh();
+    } else if (!this.jadwalLoaded) {
+      this._loadJadwal();
+    }
+  }
+
+  async openModal(initialTab = 'presensi') {
     if (!this.host) {
       this._createModal();
     }
     this._applyTheme();
+    this._switchHubTab(initialTab);
     const overlay = this.shadow.querySelector('.overlay');
-    overlay.classList.add('open');
-    await this._loadJadwal();
+    overlay?.classList.add('open');
+    if (initialTab === 'presensi' && !this.jadwalLoaded) {
+      await this._loadJadwal();
+    }
   }
 
   _createModal() {
@@ -380,7 +489,7 @@ class PresensiTracker {
       }
       ::-webkit-scrollbar-thumb {
         background: rgba(255, 255, 255, 0.15);
-        border-radius: 9999px;
+        border-radius: 4px;
       }
       ::-webkit-scrollbar-thumb:hover {
         background: rgba(245, 158, 11, 0.45);
@@ -389,57 +498,48 @@ class PresensiTracker {
       .overlay {
         position: fixed;
         inset: 0;
-        background: rgba(15, 23, 42, 0.14);
-        backdrop-filter: blur(0px);
-        -webkit-backdrop-filter: blur(0px);
+        background: rgba(15, 23, 42, 0.42);
         z-index: 2147483642;
         display: flex;
         align-items: center;
         justify-content: center;
         opacity: 0;
         visibility: hidden;
-        transition: opacity 0.24s cubic-bezier(0.16, 1, 0.3, 1), visibility 0.24s cubic-bezier(0.16, 1, 0.3, 1), backdrop-filter 0.28s cubic-bezier(0.16, 1, 0.3, 1), -webkit-backdrop-filter 0.28s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.24s ease;
+        transition: opacity 0.16s ease, visibility 0.16s ease;
       }
       .overlay.theme-light {
-        background: rgba(255, 255, 255, 0.08);
+        background: rgba(15, 23, 42, 0.24);
       }
       .overlay.open {
         opacity: 1;
         visibility: visible;
-        backdrop-filter: blur(8px);
-        -webkit-backdrop-filter: blur(8px);
       }
       .modal {
         width: 860px;
         max-width: 95vw;
         height: 700px;
         max-height: 90vh;
-        background: #141519;
-        border: 1px solid rgba(255, 255, 255, 0.1);
-        border-radius: 14px;
-        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+        background: #14161a;
+        border: 1px solid #2e3440;
+        border-radius: 12px;
+        box-shadow: 0 22px 54px rgba(0, 0, 0, 0.5);
         display: flex;
         flex-direction: column;
         overflow: hidden;
-        color: #f1f5f9;
+        color: #f8fafc;
         position: relative;
-        opacity: 0;
-        transform: translateY(12px) scale(0.97);
-        transition: opacity 0.22s ease, transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.2s ease, border-color 0.2s ease;
-      }
-      .overlay.open .modal {
-        opacity: 1;
-        transform: translateY(0) scale(1);
       }
       .header {
-        padding: 16px 22px;
-        background: #18191e;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        padding: 14px 20px;
+        background: #1c1f26;
+        border-bottom: 1px solid #2e3440;
         display: flex;
         align-items: center;
         justify-content: space-between;
+        gap: 12px;
         cursor: grab;
         user-select: none;
+        touch-action: none;
       }
       .header:active { cursor: grabbing; }
       .title-group {
@@ -448,69 +548,120 @@ class PresensiTracker {
         gap: 10px;
       }
       .title-icon-box {
-        width: 32px;
-        height: 32px;
+        width: 30px;
+        height: 30px;
         border-radius: 8px;
-        background: linear-gradient(135deg, rgba(245, 158, 11, 0.2), rgba(99, 102, 241, 0.2));
-        border: 1px solid rgba(212, 175, 55, 0.3);
+        background: #14161a;
+        border: 1px solid #2e3440;
         display: flex;
         align-items: center;
         justify-content: center;
-        color: #fbbf24;
+        color: #f59e0b;
       }
       .title-text {
         font-size: 15px;
-        font-weight: 800;
-        color: #fff;
-        letter-spacing: -0.2px;
-      }
-      .title-badge {
-        font-size: 10px;
         font-weight: 700;
-        padding: 2px 7px;
-        border-radius: 6px;
-        background: rgba(16, 185, 129, 0.15);
-        border: 1px solid rgba(16, 185, 129, 0.3);
-        color: #34d399;
+        color: #f8fafc;
       }
       .header-actions {
         display: flex;
         align-items: center;
-        gap: 8px;
+        gap: 6px;
         cursor: default;
       }
       .btn-refresh {
-        background: rgba(255, 255, 255, 0.06);
-        border: 1px solid rgba(255, 255, 255, 0.12);
-        color: #cbd5e1;
-        padding: 6px 12px;
+        background: #14161a;
+        border: 1px solid #3c4454;
+        color: #f8fafc;
+        padding: 6px 11px;
         border-radius: 8px;
         font-size: 12px;
         font-weight: 600;
         cursor: pointer;
-        display: flex;
+        display: inline-flex;
         align-items: center;
         gap: 6px;
-        transition: all 0.2s;
       }
       .btn-refresh:hover {
-        background: rgba(255, 255, 255, 0.12);
-        color: #fff;
-        border-color: rgba(212, 175, 55, 0.4);
+        background: #262b35;
+        border-color: #64748b;
       }
+      .icon-action-btn,
       .close-btn {
-        background: none;
-        border: none;
-        color: #94a3b8;
+        background: transparent;
+        border: 1px solid transparent;
+        color: #a1aebf;
         cursor: pointer;
-        padding: 6px;
-        display: flex;
+        width: 32px;
+        height: 32px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
         border-radius: 8px;
-        transition: all 0.2s;
       }
+      .icon-action-btn:hover,
       .close-btn:hover {
-        color: #fff;
-        background: rgba(239, 68, 68, 0.2);
+        color: #f8fafc;
+        background: #262b35;
+        border-color: #3c4454;
+      }
+      .hub-tabs {
+        display: flex;
+        gap: 6px;
+        padding: 8px 20px;
+        background: #14161a;
+        border-bottom: 1px solid #2e3440;
+      }
+      .hub-tab-btn {
+        background: transparent;
+        border: 1px solid transparent;
+        color: #a1aebf;
+        padding: 7px 14px;
+        border-radius: 8px;
+        font-size: 12.5px;
+        font-weight: 600;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+      }
+      .hub-tab-btn:hover {
+        background: #1c1f26;
+        color: #f8fafc;
+      }
+      .hub-tab-btn.active {
+        background: #1e3a8a;
+        border-color: #1e3a8a;
+        color: #ffffff;
+      }
+      .hub-pane {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+      .hub-pane-scroll {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        padding: 16px 20px;
+      }
+      .hidden {
+        display: none !important;
+      }
+      button:focus-visible,
+      select:focus-visible,
+      input:focus-visible,
+      a:focus-visible {
+        outline: 2px solid #f59e0b;
+        outline-offset: 2px;
+      }
+      .modal.theme-light button:focus-visible,
+      .modal.theme-light select:focus-visible,
+      .modal.theme-light input:focus-visible,
+      .modal.theme-light a:focus-visible {
+        outline-color: #1e3a8a;
       }
 
       /* Hero Profile & Dual Attendance Metrics */
@@ -538,13 +689,12 @@ class PresensiTracker {
         width: 52px;
         height: 52px;
         border-radius: 50%;
-        background: linear-gradient(135deg, rgba(212, 175, 55, 0.25), rgba(79, 70, 229, 0.3));
+        background: #1c1f26;
         border: 2px solid #f59e0b;
-        box-shadow: 0 0 14px rgba(245, 158, 11, 0.35);
         display: flex;
         align-items: center;
         justify-content: center;
-        color: #fbbf24;
+        color: #f59e0b;
         flex-shrink: 0;
         overflow: hidden;
         position: relative;
@@ -611,12 +761,12 @@ class PresensiTracker {
         justify-content: space-between;
       }
       .att-box.primary {
-        border-color: rgba(16, 185, 129, 0.35);
-        background: linear-gradient(135deg, rgba(16, 185, 129, 0.06), rgba(255, 255, 255, 0.02));
+        border-color: rgba(16, 185, 129, 0.4);
+        background: #182320;
       }
       .att-box.secondary {
-        border-color: rgba(212, 175, 55, 0.25);
-        background: linear-gradient(135deg, rgba(212, 175, 55, 0.04), rgba(255, 255, 255, 0.02));
+        border-color: rgba(245, 158, 11, 0.35);
+        background: #1f1c18;
       }
       .att-box-header {
         display: flex;
@@ -684,27 +834,27 @@ class PresensiTracker {
       /* Progress Track */
       .att-progress-track {
         height: 7px;
-        background: rgba(255, 255, 255, 0.08);
-        border-radius: 9999px;
+        background: #2e3440;
+        border-radius: 4px;
         position: relative;
         overflow: hidden;
       }
       .att-progress-fill {
         height: 100%;
-        border-radius: 9999px;
-        transition: width 0.6s cubic-bezier(0.16, 1, 0.3, 1);
+        border-radius: 4px;
+        transition: width 0.35s ease;
       }
       .att-progress-fill.safe {
-        background: linear-gradient(90deg, #10b981, #34d399);
+        background: #10b981;
       }
       .att-progress-fill.warn {
-        background: linear-gradient(90deg, #f59e0b, #fbbf24);
+        background: #f59e0b;
       }
       .att-progress-fill.danger {
-        background: linear-gradient(90deg, #ef4444, #f87171);
+        background: #ef4444;
       }
       .att-progress-fill.semester {
-        background: linear-gradient(90deg, #6366f1, #818cf8);
+        background: #3b82f6;
       }
 
       /* Pinned 75% UAS Marker */
@@ -741,7 +891,6 @@ class PresensiTracker {
         bottom: 0;
         width: 2px;
         background: #f59e0b;
-        box-shadow: 0 0 6px rgba(245, 158, 11, 0.8);
       }
       .att-note-sub {
         font-size: 10px;
@@ -946,11 +1095,11 @@ class PresensiTracker {
         animation: spin 0.8s linear infinite;
       }
       .btn-scan {
-        background: #f59e0b;
-        color: #0f172a;
-        border: none;
-        padding: 9px 18px;
-        border-radius: 10px;
+        background: #1e3a8a;
+        color: #ffffff;
+        border: 1px solid #1e3a8a;
+        padding: 8px 16px;
+        border-radius: 8px;
         font-weight: 700;
         font-size: 12px;
         cursor: pointer;
@@ -958,11 +1107,10 @@ class PresensiTracker {
         align-items: center;
         gap: 6px;
         margin-top: 8px;
-        transition: background-color 0.2s ease, transform 0.15s ease;
       }
       .btn-scan:hover {
-        background: #fbbf24;
-        transform: translateY(-1px);
+        background: #1e40af;
+        border-color: #1e40af;
       }
 
       /* ─── Light Theme Overrides ─── */
@@ -979,28 +1127,44 @@ class PresensiTracker {
         border-bottom-color: #e2e8f0;
       }
       .modal.theme-light .title-icon-box {
-        background: #eff6ff;
-        border-color: #bfdbfe;
-        color: #1e3a8a;
+        background: #fffbeb;
+        border-color: #fde68a;
+        color: #b45309;
       }
       .modal.theme-light .title-text { color: #0f172a; }
-      .modal.theme-light .title-badge {
-        background: #ecfdf5;
-        border-color: #a7f3d0;
-        color: #059669;
+      .modal.theme-light .hub-tabs {
+        background: #ffffff;
+        border-bottom-color: #e2e8f0;
+      }
+      .modal.theme-light .hub-tab-btn {
+        color: #475569;
+      }
+      .modal.theme-light .hub-tab-btn:hover {
+        background: #f1f5f9;
+        color: #0f172a;
+      }
+      .modal.theme-light .hub-tab-btn.active {
+        background: #1e3a8a;
+        border-color: #1e3a8a;
+        color: #ffffff;
+      }
+      .modal.theme-light .icon-action-btn,
+      .modal.theme-light .close-btn { color: #475569; }
+      .modal.theme-light .icon-action-btn:hover,
+      .modal.theme-light .close-btn:hover {
+        color: #0f172a;
+        background: #e2e8f0;
+        border-color: #cbd5e1;
       }
       .modal.theme-light .btn-refresh {
         background: #ffffff;
         border-color: #cbd5e1;
-        color: #334155;
+        color: #0f172a;
       }
       .modal.theme-light .btn-refresh:hover {
         background: #f1f5f9;
-        color: #0f172a;
         border-color: #1e3a8a;
       }
-      .modal.theme-light .close-btn { color: #64748b; }
-      .modal.theme-light .close-btn:hover { color: #0f172a; background: #e2e8f0; }
       .modal.theme-light .profile-hero {
         background: #f8fafc;
         border-bottom-color: #e2e8f0;
@@ -1064,48 +1228,53 @@ class PresensiTracker {
         color: #ffffff;
       }
       .modal.theme-light .btn-scan:hover { background: #1e40af; }
+      ${getSettingsPanelCss()}
     `;
 
     const overlay = document.createElement('div');
     overlay.className = 'overlay';
     overlay.innerHTML = `
-      <div class="modal" id="presensi-modal-dialog">
+      <div class="modal" id="presensi-modal-dialog" role="dialog" aria-modal="true" aria-label="My UNPAM Hub">
         <div class="header" id="presensi-modal-header">
           <div class="title-group">
-            <div class="title-icon-box">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
-                <line x1="16" y1="2" x2="16" y2="6"></line>
-                <line x1="8" y1="2" x2="8" y2="6"></line>
-                <line x1="3" y1="10" x2="21" y2="10"></line>
-              </svg>
-            </div>
-            <div>
-              <div class="title-text">Rekap Kehadiran Kuliah MyUnpam</div>
-            </div>
-            <span class="title-badge">Live Sync</span>
+            <div class="title-icon-box">${getBrandSvgMarkup(16)}</div>
+            <div class="title-text">My UNPAM Hub</div>
           </div>
           <div class="header-actions">
             <button class="btn-refresh" id="btn-refresh-presensi" type="button">
-              <svg id="refresh-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+              <svg id="refresh-icon" width="13" height="13" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                 <polyline points="23 4 23 10 17 10"></polyline>
                 <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
               </svg>
               Muat Ulang
             </button>
-            <button class="close-btn" id="btn-close" aria-label="Tutup Modal">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <button class="icon-action-btn" id="btn-hub-theme" type="button" aria-label="Ganti tema" title="Ganti tema">
+              ${this._getThemeIconMarkup()}
+            </button>
+            <button class="close-btn" id="btn-close" type="button" aria-label="Tutup modal" title="Tutup">
+              <svg width="18" height="18" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <line x1="18" y1="6" x2="6" y2="18"></line>
                 <line x1="6" y1="6" x2="18" y2="18"></line>
               </svg>
             </button>
           </div>
         </div>
-        <div id="presensi-info-bar"></div>
-        <div class="content" id="presensi-list">
-          <div class="loader-container">
-            <div class="loader-spinner"></div>
-            <div>Memuat data jadwal & presensi dari server MyUnpam...</div>
+        <div class="hub-tabs" role="tablist">
+          <button class="hub-tab-btn active" type="button" role="tab" aria-selected="true" data-hub-tab="presensi">Rekap Presensi</button>
+          <button class="hub-tab-btn" type="button" role="tab" aria-selected="false" data-hub-tab="settings">Pengaturan</button>
+        </div>
+        <div class="hub-pane" id="hub-pane-presensi" role="tabpanel">
+          <div id="presensi-info-bar"></div>
+          <div class="content" id="presensi-list">
+            <div class="loader-container">
+              <div class="loader-spinner"></div>
+              <div>Memuat data jadwal dan presensi dari server My UNPAM...</div>
+            </div>
+          </div>
+        </div>
+        <div class="hub-pane hidden" id="hub-pane-settings" role="tabpanel">
+          <div class="hub-pane-scroll" id="hub-settings-scroll">
+            ${renderSettingsPanelHtml()}
           </div>
         </div>
       </div>
@@ -1115,6 +1284,10 @@ class PresensiTracker {
     this.shadow.appendChild(overlay);
     document.body.appendChild(this.host);
 
+    ['keydown', 'keypress', 'keyup', 'input', 'mousedown', 'pointerdown'].forEach((evt) => {
+      this.host.addEventListener(evt, (e) => e.stopPropagation(), false);
+    });
+
     const close = () => {
       overlay.classList.remove('open');
       const dlg = this.shadow.getElementById('presensi-modal-dialog');
@@ -1122,34 +1295,62 @@ class PresensiTracker {
         dlg.style.transform = '';
       }
     };
-    this.shadow.getElementById('btn-close').addEventListener('click', close);
-    
-    // Refresh button
+
+    this.host.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && overlay.classList.contains('open')) {
+        close();
+      }
+    });
+
+    this.shadow.getElementById('btn-close')?.addEventListener('click', close);
+    this.shadow.getElementById('btn-hub-theme')?.addEventListener('click', async () => {
+      const next = this.currentTheme === 'dark' ? 'light' : 'dark';
+      await ThemeHelper.setThemePreference(next);
+      Toast.info(`Tema diubah ke: ${next === 'light' ? 'Mode Terang' : 'Mode Gelap'}`);
+    });
+
+    this.shadow.querySelectorAll('[data-hub-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this._switchHubTab(btn.getAttribute('data-hub-tab'));
+      });
+    });
+
     const refreshBtn = this.shadow.getElementById('btn-refresh-presensi');
     const refreshIcon = this.shadow.getElementById('refresh-icon');
-    refreshBtn.addEventListener('click', async () => {
-      refreshIcon.classList.add('spinning');
+    refreshBtn?.addEventListener('click', async () => {
+      refreshIcon?.classList.add('spinning');
       UnpamAuth._cachedToken = null;
       await this._loadJadwal();
-      refreshIcon.classList.remove('spinning');
+      refreshIcon?.classList.remove('spinning');
     });
 
     overlay.addEventListener('click', (e) => {
       if (e.target === overlay) close();
     });
 
-    // Pasang Draggable pada modal header
+    const settingsRoot = this.shadow.getElementById('hub-settings-scroll');
+    this.settingsController = mountSettingsPanel(settingsRoot, {
+      onOpenApiKey: () => {
+        close();
+        window.dispatchEvent(new CustomEvent('mentari-update-api-key'));
+      }
+    });
+
     const modalEl = this.shadow.getElementById('presensi-modal-dialog');
     const headerEl = this.shadow.getElementById('presensi-modal-header');
     this._makeDraggable(modalEl, headerEl);
   }
 
   _makeDraggable(modalEl, handleEl) {
+    if (!modalEl || !handleEl) return;
     let isDragging = false;
-    let startX = 0, startY = 0, initialLeft = 0, initialTop = 0;
+    let startX = 0;
+    let startY = 0;
+    let initialLeft = 0;
+    let initialTop = 0;
 
-    handleEl.addEventListener('mousedown', (e) => {
-      if (e.target.closest('button, a, input, select')) return;
+    handleEl.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('button, a, input, select, textarea')) return;
 
       isDragging = true;
       startX = e.clientX;
@@ -1164,34 +1365,28 @@ class PresensiTracker {
       modalEl.style.top = `${initialTop}px`;
       modalEl.style.margin = '0';
       modalEl.style.transform = 'none';
-
-      const onMouseMove = (ev) => {
-        if (!isDragging) return;
-        const dx = ev.clientX - startX;
-        const dy = ev.clientY - startY;
-
-        let newLeft = initialLeft + dx;
-        let newTop = initialTop + dy;
-
-        const maxLeft = window.innerWidth - rect.width - 10;
-        const maxTop = window.innerHeight - rect.height - 10;
-
-        newLeft = Math.max(10, Math.min(maxLeft, newLeft));
-        newTop = Math.max(10, Math.min(maxTop, newTop));
-
-        modalEl.style.left = `${newLeft}px`;
-        modalEl.style.top = `${newTop}px`;
-      };
-
-      const onMouseUp = () => {
-        isDragging = false;
-        window.removeEventListener('mousemove', onMouseMove);
-        window.removeEventListener('mouseup', onMouseUp);
-      };
-
-      window.addEventListener('mousemove', onMouseMove);
-      window.addEventListener('mouseup', onMouseUp);
+      handleEl.style.cursor = 'grabbing';
+      try { handleEl.setPointerCapture(e.pointerId); } catch {}
     });
+
+    handleEl.addEventListener('pointermove', (ev) => {
+      if (!isDragging) return;
+      const maxLeft = Math.max(12, window.innerWidth - modalEl.offsetWidth - 12);
+      const maxTop = Math.max(12, window.innerHeight - modalEl.offsetHeight - 12);
+      const newLeft = Math.max(12, Math.min(maxLeft, initialLeft + (ev.clientX - startX)));
+      const newTop = Math.max(12, Math.min(maxTop, initialTop + (ev.clientY - startY)));
+      modalEl.style.left = `${newLeft}px`;
+      modalEl.style.top = `${newTop}px`;
+    });
+
+    const stopDrag = (ev) => {
+      if (!isDragging) return;
+      isDragging = false;
+      handleEl.style.cursor = 'grab';
+      try { handleEl.releasePointerCapture(ev.pointerId); } catch {}
+    };
+    handleEl.addEventListener('pointerup', stopDrag);
+    handleEl.addEventListener('pointercancel', stopDrag);
   }
 
   async _loadJadwal() {
@@ -1317,6 +1512,7 @@ class PresensiTracker {
       }));
 
       this.coursesData = enrichedCourses;
+      this.jadwalLoaded = true;
       this._renderPresensiDashboard(enrichedCourses);
     } catch (e) {
       listEl.innerHTML = `
@@ -1388,17 +1584,17 @@ class PresensiTracker {
 
     const numPctBerjalan = Number(totalPersentaseBerjalan);
     let uasStatusClass = 'safe';
-    let uasStatusText = '✓ Syarat UAS Terpenuhi';
+    let uasStatusText = 'Syarat UAS terpenuhi';
 
     if (numPctBerjalan >= 75) {
       uasStatusClass = 'safe';
-      uasStatusText = '✓ Syarat UAS Terpenuhi (≥75%)';
+      uasStatusText = 'Syarat UAS terpenuhi (>=75%)';
     } else if (numPctBerjalan >= 70) {
       uasStatusClass = 'warn';
-      uasStatusText = '⚠ Waspada Batas UAS (70–74%)';
+      uasStatusText = 'Waspada batas UAS (70-74%)';
     } else {
       uasStatusClass = 'danger';
-      uasStatusText = '✕ Di Bawah Batas UAS (<75%)';
+      uasStatusText = 'Di bawah batas UAS (<75%)';
     }
 
     // 2. Persentase Progres Semester Penuh
